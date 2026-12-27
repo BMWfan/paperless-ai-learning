@@ -15,7 +15,7 @@ services:
       POSTGRES_DB: paperless_test
       POSTGRES_USER: test
       POSTGRES_PASSWORD: isolated-test-only
-    volumes: [database:/var/lib/postgresql/data]
+    volumes: [database-pg19:/var/lib/postgresql]
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U test -d paperless_test']
       interval: 5s
@@ -108,7 +108,7 @@ networks:
   fixture:
     internal: true
 volumes:
-  database:
+  database-pg19:
   documents:
   paperless-data:
   ai-data:

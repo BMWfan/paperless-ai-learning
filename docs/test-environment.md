@@ -27,12 +27,19 @@ PaddleOCR test remains optional and requires its separate model files.
 ## Disposable native counterpart
 
 `docker-compose.test.yml` uses its own project **paperless-ai-v4-e2e**,
-PostgreSQL 16.6, Redis 7.4.2, the unchanged official Paperless-ngx **3.5.1** image,
+PostgreSQL 19.0, Redis 7.4.2, the unchanged official Paperless-ngx **3.5.1** image,
 and the fork's current Dockerfile. The network is internal; no external LLM is
 configured. Runtime limits keep the services within a compact 8-GB memory
 budget; this does not establish an 8-GB disk requirement. Docker must have space
 for image layers and builds. The managed cloud executor had only 715 MB free,
 so the native stack is being qualified on fresh CI runners instead.
+
+PostgreSQL 19 uses a versioned data directory under `/var/lib/postgresql`.
+Mount the parent with a fresh `database-pg19` volume. This fixture does not
+upgrade PostgreSQL 16 data. If a previous fixture exists, use a fresh Compose
+project name for **all** commands below to keep its media and database together.
+To roll back, stop the new stack and return to the previous checkout and its
+original project. Never point either image at the other version's data.
 
 ```sh
 docker compose -p paperless-ai-v4-e2e -f docker-compose.test.yml up -d --build --wait --wait-timeout 600 ai
