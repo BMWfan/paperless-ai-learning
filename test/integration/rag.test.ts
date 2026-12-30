@@ -73,6 +73,67 @@ const search = async (h: Harness, body: Record<string, unknown>) => {
   return res.json() as { sources: RagSource[]; mode: string; tookMs: number };
 };
 
+describe('deferred OCR index refresh', () => {
+  it.each([false, true])('immediately evicts explicitly reverted OCR even when processing is pending (write-back %s)', async (writeBack) => {
+    const h = await createHarness({ config: { rag: { autoSync: true } } });
+    try {
+      const original = 'Original native content.';
+      const text = 'Rejected OCR content.';
+      const doc = h.paperless.addDocument({ id: 1, title: 'Revert fixture', content: writeBack ? text : original });
+      h.ctx.repos.ocr.saveResult(1, {
+        text, chars: text.length, pages: 1, totalPages: 1, meanScore: 0.99, provider: 'test',
+        durationMs: 1, sourceModified: doc.modified, scoreBefore: 20, scoreAfter: 99, keptOriginal: false,
+      });
+      if (writeBack) h.ctx.repos.ocr.markWrittenBack(1, original, doc.modified);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)[0].text).toContain(text);
+      let waiting = new Set([1]);
+      h.rag.pendingProcessing = () => waiting;
+      await h.ocr.revert(1);
+      expect(h.rag.store.documentChunks(1)).toHaveLength(0);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)).toHaveLength(0);
+      waiting = new Set();
+      h.rag.requestDeferredSync(true);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)[0].text).toContain(original);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('keeps old passages during active processing and replaces them when the queue is paused', async () => {
+    const h = await createHarness({ config: { rag: { autoSync: true } } });
+    try {
+      const doc = h.paperless.addDocument({ id: 1, title: 'OCR fixture', content: 'Old searchable native text.' });
+      let waiting = new Set<number>();
+      h.rag.pendingProcessing = () => waiting;
+      h.engine.on('indexable', (blocked) => h.rag.requestDeferredSync(blocked));
+      await h.rag.sync();
+      const original = h.rag.store.documentChunks(1)[0];
+      waiting.add(1);
+      const text = 'New searchable local OCR text.';
+      h.ctx.repos.ocr.saveResult(1, {
+        text, chars: text.length, pages: 1, totalPages: 1, meanScore: 0.99, provider: 'test',
+        durationMs: 1, sourceModified: doc.modified, scoreBefore: 20, scoreAfter: 99, keptOriginal: false,
+      });
+      h.rag.invalidate(1);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)[0]).toEqual(original);
+      expect(h.ctx.repos.kv.get('rag_invalidated_documents')).toEqual([[1, 1]]);
+      waiting = new Set();
+      // Real pause event; no idle event is required to make the formerly queued doc searchable.
+      h.engine.pause();
+      await waitFor(() => h.rag.store.documentChunks(1).some((c) => c.text.includes(text)));
+      await h.rag.sync();
+      expect(h.ctx.repos.kv.get('rag_invalidated_documents')).toEqual([]);
+      expect(h.rag.store.documentChunks(1).map((c) => c.text).join(' ')).not.toContain('Old searchable native text');
+    } finally {
+      await h.close();
+    }
+  });
+});
+
 describe('RAG with embeddings (hybrid search)', () => {
   let h: Harness;
   beforeAll(async () => {
@@ -303,6 +364,26 @@ describe('RAG with embeddings (hybrid search)', () => {
       expect(h.rag.status().documents).toBe(5);
     } finally {
       h.rag.pendingProcessing = restore;
+      h.paperless.deleteDocument(9);
+      await h.rag.sync();
+    }
+  });
+
+  it('distinguishes structured metadata with identical display lines and unchanged modification time', async () => {
+    const doc = h.paperless.addDocument({ id: 9, title: 'Invoice | From: City Power', content: 'Unique structured metadata fixture.' });
+    try {
+      await h.rag.sync();
+      h.llm.clearRequests();
+      // Simulate an upstream metadata edit without a document timestamp change.
+      Object.assign(doc, { title: 'Invoice', correspondent: 10 });
+      await h.rag.sync();
+      const chunk = h.rag.store.documentChunks(9)[0];
+      expect(h.rag.store.chunksWithMeta([chunk.id]).get(chunk.id)).toMatchObject({ title: 'Invoice', correspondent: 'City Power' });
+      expect(h.llm.embeddingRequests()).toHaveLength(1);
+      h.llm.clearRequests();
+      await h.rag.sync();
+      expect(h.llm.embeddingRequests()).toHaveLength(0);
+    } finally {
       h.paperless.deleteDocument(9);
       await h.rag.sync();
     }

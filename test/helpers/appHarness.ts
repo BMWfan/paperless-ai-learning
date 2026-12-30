@@ -103,7 +103,7 @@ export async function createHarness(opts: HarnessOptions = {}): Promise<Harness>
   const ocr = new OcrService(ctx, () => ocrEngine);
   const engine = new ProcessingEngine(ctx, ocr);
   const rag = new RagService(ctx);
-  ocr.onTextChanged = (id) => rag.invalidate(id);
+  ocr.onTextChanged = (id, discardOld) => rag.invalidate(id, discardOld);
   const app = await buildApp({ ctx, engine, rag, ocr }, { staticDir: opts.staticDir });
   await app.ready();
 

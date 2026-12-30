@@ -260,8 +260,15 @@ export class OpenAiCompatibleClient implements LlmClient {
           truncated: choice?.finish_reason === 'length',
         };
       } catch (err) {
-        if (this.adapt(err, body, call)) continue;
-        const wrapped = wrapError(err);
+        // Adaptation itself may throw (e.g. a prompt exceeding the context window).
+        // Keep usage already reported by a previous paid attempt in that case as well.
+        let failure = err;
+        try {
+          if (this.adapt(err, body, call)) continue;
+        } catch (adapted) {
+          failure = adapted;
+        }
+        const wrapped = wrapError(failure);
         if (wrapped instanceof AiError && spent.totalTokens) wrapped.info.usage = spent;
         throw wrapped;
       }

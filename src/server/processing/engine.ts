@@ -69,7 +69,7 @@ export function validateCron(expr: string): string | null {
   }
 }
 
-export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, outcome: JobOutcome]; idle: [] }> {
+export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, outcome: JobOutcome]; idle: []; indexable: [queueBlocked: boolean] }> {
   private readonly queue: Job[] = [];
   private readonly queued = new Set<number>();
   private readonly active = new Map<number, ProcessingJob>();
@@ -146,6 +146,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
   pause(): void {
     this.paused = true;
     log.info('Processing paused');
+    this.emit('indexable', true);
   }
 
   resume(): void {
@@ -367,6 +368,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
           this.active.delete(job.documentId);
           this.running.delete(job.documentId);
           if (!this.active.size && !this.queue.length) this.onIdle();
+          else this.emit('indexable', this.paused || this.cooldownUntil > Date.now());
           this.pump();
         });
     }

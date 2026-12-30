@@ -47,7 +47,7 @@ export class OcrService {
   private assessProgress = { done: 0, total: 0 };
   private assessError: string | null = null;
   /** Called when a document's text changed (the search index has to be updated). */
-  onTextChanged: ((documentId: number) => void) | null = null;
+  onTextChanged: ((documentId: number, discardOld?: boolean) => void) | null = null;
 
   constructor(
     private readonly ctx: AppContext,
@@ -257,7 +257,8 @@ export class OcrService {
       repo.markReverted(documentId, updated.modified ?? null);
       this.assess({ ...updated, content: r.previous_text ?? '' });
     } else repo.markReverted(documentId, r.source_modified);
-    this.onTextChanged?.(documentId);
+    // Explicit undo must remove the rejected OCR text from search immediately.
+    this.onTextChanged?.(documentId, true);
     log.info(`OCR text of document ${documentId} reverted`);
   }
 
