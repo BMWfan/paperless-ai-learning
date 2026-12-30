@@ -11,7 +11,7 @@ const log = logger.child({ module: 'auth' });
 
 export type SecondFactorResult =
   | { ok: true; method: 'totp' | 'recovery'; recoveryCodesLeft: number }
-  | { ok: false; reason: 'invalid' | 'reused' | 'off' | 'locked'; retryAfterMinutes?: number };
+  | { ok: false; reason: 'invalid' | 'reused' | 'off' | 'locked' | 'expired'; retryAfterMinutes?: number };
 
 const MAX_FAILURES = 5;
 const LOCK_MS = 15 * 60_000;
@@ -19,7 +19,15 @@ interface FailureState { createdAt: number; enabledAt: number; count: number; lo
 /** Serialize attempts per account so concurrent recovery-code checks cannot bypass the limit. */
 const pending = new WeakMap<AppContext, Map<number, Promise<void>>>();
 
-export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: string): Promise<SecondFactorResult> {
+/** Validate the same credential snapshot at every async boundary, not the latest session version. */
+export function factorSnapshotIsCurrent(ctx: AppContext, user: UserRow, expiresAt = Infinity): boolean {
+  const current = ctx.repos.users.byId(user.id);
+  return Boolean(Date.now() < expiresAt && current?.totp_secret && current.totp_enabled_at &&
+    current.token_version === user.token_version && current.totp_secret === user.totp_secret &&
+    current.totp_enabled_at === user.totp_enabled_at && current.created_at === user.created_at);
+}
+
+export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: string, expiresAt = Infinity): Promise<SecondFactorResult> {
   let queue = pending.get(ctx);
   if (!queue) {
     queue = new Map();
@@ -32,10 +40,9 @@ export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: st
   queue.set(user.id, tail);
   await previous;
   try {
-    const current = ctx.repos.users.byId(user.id);
-    if (!current?.totp_secret || !current.totp_enabled_at || current.totp_enabled_at !== user.totp_enabled_at || current.created_at !== user.created_at) {
-      return { ok: false, reason: 'off' };
-    }
+    if (!factorSnapshotIsCurrent(ctx, user, expiresAt)) return { ok: false, reason: 'expired' };
+    const current = ctx.repos.users.byId(user.id)!;
+    if (!current.totp_enabled_at) return { ok: false, reason: 'expired' };
     const key = `auth.2fa.failures.${user.id}`;
     const saved = ctx.repos.kv.get<FailureState>(key);
     // Store only counters, no secret or code. Persist across restarts, reset for re-enrollment.
@@ -45,7 +52,8 @@ export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: st
     if (state.lockedUntil > Date.now()) {
       return { ok: false, reason: 'locked', retryAfterMinutes: Math.ceil((state.lockedUntil - Date.now()) / 60_000) };
     }
-    const result = await checkCode(ctx, current, code);
+    const result = await checkCode(ctx, current, code, expiresAt);
+    if (!factorSnapshotIsCurrent(ctx, current, expiresAt)) return { ok: false, reason: 'expired' };
     if (result.ok) ctx.repos.kv.delete(key);
     else if (result.reason === 'invalid') {
       state.count++;
@@ -62,7 +70,7 @@ export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: st
   }
 }
 
-async function checkCode(ctx: AppContext, user: UserRow, code: string): Promise<SecondFactorResult> {
+async function checkCode(ctx: AppContext, user: UserRow, code: string, expiresAt: number): Promise<SecondFactorResult> {
   const users = ctx.repos.users;
   if (!user.totp_secret || !user.totp_enabled_at) return { ok: false, reason: 'off' };
   const compact = code.replace(/\s/g, '');
@@ -75,7 +83,9 @@ async function checkCode(ctx: AppContext, user: UserRow, code: string): Promise<
   }
   const unused = users.unusedRecoveryCodes(user.id);
   for (const row of unused) {
-    if (await recoveryCodeMatches(code, row.code_hash)) {
+    const matches = await recoveryCodeMatches(code, row.code_hash);
+    if (!factorSnapshotIsCurrent(ctx, user, expiresAt)) return { ok: false, reason: 'expired' };
+    if (matches) {
       if (!users.useRecoveryCode(row.id)) return { ok: false, reason: 'reused' };
       return { ok: true, method: 'recovery', recoveryCodesLeft: unused.length - 1 };
     }
@@ -83,9 +93,10 @@ async function checkCode(ctx: AppContext, user: UserRow, code: string): Promise<
   return { ok: false, reason: 'invalid' };
 }
 
-export function secondFactorError(reason: 'invalid' | 'reused' | 'off' | 'locked', retryAfterMinutes?: number): string {
+export function secondFactorError(reason: 'invalid' | 'reused' | 'off' | 'locked' | 'expired', retryAfterMinutes?: number): string {
   if (reason === 'locked') return `Too many wrong codes – try again in ${retryAfterMinutes ?? 15} minute(s)`;
   if (reason === 'reused') return 'This code was already used – wait for the next one';
+  if (reason === 'expired') return 'The sign-in has expired – enter your password again';
   if (reason === 'off') return 'Two-factor authentication is not enabled';
   return 'Invalid code';
 }

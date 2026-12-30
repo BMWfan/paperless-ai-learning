@@ -76,13 +76,15 @@ export async function issueTwoFactorTicket(ctx: AppContext, user: { id: number; 
     .sign(ticketKey(ctx));
 }
 
-export async function verifyTwoFactorTicket(ctx: AppContext, ticket: string): Promise<UserRow | null> {
+export async function verifyTwoFactorTicket(ctx: AppContext, ticket: string): Promise<(UserRow & { ticketExpiresAt: number }) | null> {
   try {
     const { payload } = await jwtVerify(ticket, ticketKey(ctx), { algorithms: ['HS256'] });
     if (payload.typ !== '2fa') return null;
     const user = ctx.repos.users.byId(Number(payload.sub));
     // A changed password (or 2FA switched off) invalidates open tickets.
-    return user && user.token_version === payload.ver && user.totp_enabled_at ? user : null;
+    return user && user.token_version === payload.ver && user.totp_enabled_at && typeof payload.exp === 'number'
+      ? { ...user, ticketExpiresAt: payload.exp * 1000 }
+      : null;
   } catch {
     return null;
   }

@@ -9,7 +9,7 @@ import { issueSession, setSessionCookie, verifyPassword, verifyTwoFactorTicket }
 import type { UserRow } from '../db/repos.js';
 import { logger } from '../logger.js';
 import { hashRecoveryCode, newRecoveryCodes, newTotpSecret, otpauthUrl, verifyTotp } from '../totp.js';
-import { checkSecondFactor, secondFactorError, twoFactorStatus } from '../twoFactor.js';
+import { checkSecondFactor, factorSnapshotIsCurrent, secondFactorError, twoFactorStatus } from '../twoFactor.js';
 
 const log = logger.child({ module: 'auth' });
 
@@ -60,12 +60,17 @@ export const twoFactorRoutes =
       async (req, reply) => {
         const user = await verifyTwoFactorTicket(ctx, req.body.ticket);
         if (!user) return reply.code(401).send({ error: 'The sign-in has expired – enter your password again', code: 'ticket_expired' });
-        const res = await checkSecondFactor(ctx, user, req.body.code);
+        const res = await checkSecondFactor(ctx, user, req.body.code, user.ticketExpiresAt);
         if (!res.ok) {
           log.warn(`Failed second sign-in step for "${user.username}" from ${req.ip}`);
-          return reply.code(401).send({ error: secondFactorError(res.reason, res.retryAfterMinutes) });
+          return reply.code(401).send({ error: secondFactorError(res.reason, res.retryAfterMinutes), ...(res.reason === 'expired' ? { code: 'ticket_expired' } : {}) });
         }
-        await renewSession(reply, req, user.id);
+        // Mint only the version proved by this ticket. Do not renew to a newly revoked version.
+        const token = await issueSession(ctx, user);
+        if (!factorSnapshotIsCurrent(ctx, user, user.ticketExpiresAt)) {
+          return reply.code(401).send({ error: 'The sign-in has expired – enter your password again', code: 'ticket_expired' });
+        }
+        setSessionCookie(reply, req, token, ctx.cfg.security.sessionHours);
         if (res.method === 'recovery') log.warn(`User "${user.username}" signed in with a recovery code (${res.recoveryCodesLeft} left)`);
         log.info(`User "${user.username}" logged in (two-factor)`);
         return { ok: true, user: { id: user.id, username: user.username }, usedRecoveryCode: res.method === 'recovery', recoveryCodesLeft: res.recoveryCodesLeft };

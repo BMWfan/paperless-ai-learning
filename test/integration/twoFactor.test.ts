@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { SESSION_COOKIE } from '../../src/server/auth.js';
 import { hashRecoveryCode, newTotpSecret, timeStep, totpCode } from '../../src/server/totp.js';
-import { resetTwoFactorFromEnv } from '../../src/server/twoFactor.js';
+import { checkSecondFactor, resetTwoFactorFromEnv } from '../../src/server/twoFactor.js';
 import type { TwoFactorSetup } from '../../src/shared/api.js';
 import { createHarness, type Harness } from '../helpers/appHarness.js';
 
@@ -117,6 +117,26 @@ describe('two-factor authentication', () => {
     hh.ctx.repos.kv.set(key, { ...state, lockedUntil: Date.now() - 1 });
     expect((await send('POST', '/api/auth/login/2fa', { ticket, code: fresh })).statusCode).toBe(200);
     expect(hh.ctx.repos.kv.get(key)).toBeUndefined();
+  });
+
+  it('rejects queued factors after password revocation and expired tickets without consuming a code', async () => {
+    const { hh } = await setup();
+    const users = hh.ctx.repos.users;
+    const user = users.byUsername(USER)!;
+    const secret = newTotpSecret();
+    users.setPendingTotp(user.id, secret);
+    users.enableTotp(user.id, timeStep(), [await hashRecoveryCode('abcde-fghjk')]);
+    const snapshot = users.byId(user.id)!;
+    const first = checkSecondFactor(hh.ctx, snapshot, 'abcde-fghjk', Date.now() + 60_000);
+    const queued = checkSecondFactor(hh.ctx, snapshot, 'abcde-fghjk', Date.now() + 60_000);
+    // Allow the first check to start its asynchronous recovery-code comparison.
+    await Promise.resolve();
+    users.updatePassword(user.id, 'revoked-hash');
+    expect(await first).toEqual({ ok: false, reason: 'expired' });
+    expect(await queued).toEqual({ ok: false, reason: 'expired' });
+    expect(users.unusedRecoveryCodes(user.id)).toHaveLength(1);
+    expect(await checkSecondFactor(hh.ctx, users.byId(user.id)!, 'abcde-fghjk', Date.now() - 1)).toEqual({ ok: false, reason: 'expired' });
+    expect(users.unusedRecoveryCodes(user.id)).toHaveLength(1);
   });
 
   it('is only available to logged-in users', async () => {
