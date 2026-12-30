@@ -62,7 +62,11 @@ No step below has been applied by this change.
    required check unless the filter is removed or a non-skipping wrapper added.
    No force push/deletion; enforce protections for administrators as supported.
    Do not require an impossible self-review from the single repository owner.
-   Record approval of the exact PR head separately before each merge.
+   Record approval of the exact PR head separately before each merge, except
+   for the narrowly scoped standing approval in [AGENTS.md](../AGENTS.md#dependabot-maintenance-owner-approved-scope-2026-12-30).
+   Even within that scope, document the exact head and current-base qualification,
+   required checks and independent risk review before the merge; never bypass
+   protection, create automatic approval hooks or extend publication authority.
 2. Create `ghcr-release` explicitly. Set the repository owner as sole required
    reviewer. For a single owner who dispatches and approves, do not prohibit
    self-review; this is an explicit approval gate, not a four-eyes guarantee.

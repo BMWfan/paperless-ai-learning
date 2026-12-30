@@ -27,7 +27,7 @@ PaddleOCR test remains optional and requires its separate model files.
 ## Disposable native counterpart
 
 `docker-compose.test.yml` uses its own project **paperless-ai-v4-e2e**,
-PostgreSQL 16.6, Redis 7.4.2, the unchanged official Paperless-ngx **3.5.1** image,
+PostgreSQL 16.6, Redis 8.12.2, the unchanged official Paperless-ngx **3.5.1** image,
 and the fork's current Dockerfile. The network is internal; no external LLM is
 configured. Runtime limits keep the services within a compact 8-GB memory
 budget; this does not establish an 8-GB disk requirement. Docker must have space
@@ -111,6 +111,24 @@ hashes, build and simulated browser flows. Release-policy tests still enforce
 manual-only GHCR publishing and no Discord notification. Main merge, release,
 publication and deployment need their existing separate owner approvals.
 
+## Dependency maintenance
+
+Retain Node 22 across build, CPU/CUDA runtime, mocks and CI until a deliberate
+major migration qualifies every target. Historical Node/Ollama Dockerfiles
+retain their recorded versions; reproduce at the original commit. Dependabot
+filters only version-update types for these exact image names; this is not
+a waiver of security review. Docker security alert availability is not assumed.
+Patch/minor updates to current images remain eligible for qualification.
+
+The current official ngx fixtures bundle a newer PostgreSQL/Valkey combination
+than this counterpart. PostgreSQL 19 is beyond that bundled baseline and a
+major data-format change: use a wholly fresh synthetic project with matching
+database/media/Learning volumes and qualify a separate migration before changing
+the pin. Never pair a newly empty database with old media and learned state.
+Redis 8 is a fixture-only Redis-compatible broker upgrade, not a production
+recommendation. The native CI must exercise real ingestion, workflow, restart
+and official ngx upgrade using the actual Redis version before acceptance.
+
 ## Historical 3.x tools
 
 The old `tests/e2e/cloud-test.py`, old browser/model Dockerfiles and archived
@@ -126,7 +144,7 @@ explicitly bounded experiment, not part of this native protocol fixture.
 
 GitHub Actions execute their own JavaScript runtime independently of the app's
 Node version. Validation actions now use Node24-based releases: checkout7,
-setup-node7, setup-python6, upload-artifact7, download-artifact8 and Docker
+setup-node7, setup-python7, upload-artifact7, download-artifact8 and Docker
 setup/login4/build-push7. The manual policy path uses github-script8. App tests
 and builds still explicitly use Node22. GitHub-hosted runners support the new
 action runtime; self-hosted runners would need compatible runner versions.

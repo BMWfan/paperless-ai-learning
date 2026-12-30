@@ -37,6 +37,7 @@ services:
       redis: {condition: service_healthy}
     environment:
       PAPERLESS_REDIS: redis://redis:6379
+      PAPERLESS_DBENGINE: postgresql
       PAPERLESS_DBHOST: db
       PAPERLESS_DBNAME: paperless_test
       PAPERLESS_DBUSER: test
