@@ -172,29 +172,63 @@ export function embeddingSpec(cfg: AppConfig): EmbeddingSpec {
   }
 }
 
+/** Effective connection information; credentials are never part of a persistent embedding index key. */
+export function embeddingConnection(cfg: AppConfig): { baseUrl: string; apiKey: string; apiVersion?: string; keepAlive?: string; separate: boolean } | null {
+  const separate = cfg.rag.embeddingSeparate;
+  const connection = (url: string, key: string) => ({
+    baseUrl: separate ? cfg.rag.embeddingUrl : url,
+    apiKey: separate ? cfg.rag.embeddingApiKey : key,
+    separate,
+  });
+  switch (cfg.rag.embeddingProvider) {
+    case 'openai': return connection(OPENAI_BASE, cfg.ai.openai.apiKey);
+    case 'custom': return connection(cfg.ai.custom.baseUrl, cfg.ai.custom.apiKey);
+    case 'azure': return { ...connection(cfg.ai.azure.endpoint, cfg.ai.azure.apiKey), apiVersion: cfg.ai.azure.apiVersion };
+    case 'ollama': return { ...connection(cfg.ai.ollama.url, ''), keepAlive: cfg.ai.ollama.keepAlive };
+    default: return null;
+  }
+}
+
+/** Preserve existing index identities unless the administrator explicitly selects a separate server. */
+export function embeddingIndexHost(cfg: AppConfig): string {
+  const connection = embeddingConnection(cfg);
+  if (!connection) return '';
+  if (connection.separate) return connection.baseUrl || '(separate endpoint missing)';
+  return cfg.rag.embeddingProvider === 'openai' ? '' : connection.baseUrl;
+}
+
 /**
  * Create the embedding client for remote providers. Local embeddings are
  * handled by LocalEmbedder (worker thread) and created by the RAG module.
  */
 export function createRemoteEmbeddingClient(cfg: AppConfig): EmbeddingClient | null {
   const spec = embeddingSpec(cfg);
+  const connection = embeddingConnection(cfg);
+  if (!connection) return null;
+  const { baseUrl, apiKey, apiVersion, keepAlive, separate } = connection;
+  // Do not redirect credentials or document text to a different endpoint.
+  const redirect: RequestRedirect | undefined = separate ? 'manual' : undefined;
+  if (separate && !baseUrl) throw new AiError('Separate embedding server URL is missing (RAG settings)');
   switch (spec.provider) {
     case 'openai':
-      if (!cfg.ai.openai.apiKey) throw new AiError('OpenAI embeddings need an OpenAI API key (AI settings)');
-      return new OpenAiEmbeddingClient({ baseUrl: OPENAI_BASE, apiKey: cfg.ai.openai.apiKey, model: spec.model });
+      if (!apiKey) throw new AiError(separate ? 'Separate OpenAI embeddings need their own API key (RAG settings)' : 'OpenAI embeddings need an OpenAI API key (AI settings)');
+      return new OpenAiEmbeddingClient({ baseUrl, apiKey, model: spec.model, redirect });
     case 'custom':
-      if (!cfg.ai.custom.baseUrl) throw new AiError('Custom embeddings need the custom provider base URL');
-      return new OpenAiEmbeddingClient({ baseUrl: cfg.ai.custom.baseUrl, apiKey: cfg.ai.custom.apiKey, model: spec.model });
+      if (!baseUrl) throw new AiError('Custom embeddings need the custom provider base URL');
+      return new OpenAiEmbeddingClient({ baseUrl, apiKey, model: spec.model, redirect });
     case 'azure':
       if (!spec.model) throw new AiError('Azure embeddings need the name of an embedding deployment (RAG settings → model)');
+      if (!baseUrl || (separate && !apiKey)) throw new AiError('Azure embeddings need an endpoint and API key');
+      if (separate && /\/openai\/deployments(?:\/|$)/i.test(new URL(baseUrl).pathname)) throw new AiError('Use the Azure resource endpoint, not a deployment URL (RAG settings)');
       return new OpenAiEmbeddingClient({
-        baseUrl: azureDeploymentUrl(cfg.ai.azure.endpoint, spec.model),
-        apiKey: cfg.ai.azure.apiKey,
+        baseUrl: azureDeploymentUrl(baseUrl, spec.model),
+        apiKey,
         model: spec.model,
-        azure: { apiVersion: cfg.ai.azure.apiVersion },
+        azure: { apiVersion: apiVersion ?? cfg.ai.azure.apiVersion },
+        redirect,
       });
     case 'ollama':
-      return new OllamaEmbeddingClient({ baseUrl: cfg.ai.ollama.url, model: spec.model, keepAlive: cfg.ai.ollama.keepAlive || undefined });
+      return new OllamaEmbeddingClient({ baseUrl, model: spec.model, apiKey, keepAlive: keepAlive || undefined, redirect });
     default:
       return null;
   }

@@ -12,7 +12,7 @@ import { Cron } from 'croner';
 import type { ChatStreamEvent, ChatTurn, RagSource, RagStatus } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
-import { contextBudget, createRemoteEmbeddingClient, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
+import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexHost, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
 import {
   applyDocumentPrompt,
   applyQueryPrompt,
@@ -174,13 +174,14 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
 
   private onConfigChange(next: AppConfig, prev: AppConfig): void {
     const embeddingChanged = this.embeddingKey(next) !== this.embeddingKey(prev);
-    if (embeddingChanged) {
+    const connectionChanged = JSON.stringify(embeddingConnection(next)) !== JSON.stringify(embeddingConnection(prev));
+    if (embeddingChanged || connectionChanged) {
       this.abort?.abort(new Error('embedding configuration changed'));
       void this.embedder?.client.dispose?.();
       this.embedder = null;
     }
     if (next.rag.enabled !== prev.rag.enabled || next.rag.autoSync !== prev.rag.autoSync) this.schedule();
-    if (next.rag.enabled && (embeddingChanged || !prev.rag.enabled || next.paperless.url !== prev.paperless.url)) {
+    if (next.rag.enabled && (embeddingChanged || connectionChanged || !prev.rag.enabled || next.paperless.url !== prev.paperless.url)) {
       setTimeout(() => this.requestSync(), 1000).unref();
     }
     this.emitStatus();
@@ -203,8 +204,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   embeddingSetup(cfg: AppConfig = this.cfg): { key: string; prompts: EmbeddingPrompts; upgrade: { prompts: EmbeddingPrompts; key: string } | null } {
     const spec = embeddingSpec(cfg);
     if (spec.provider === 'none') return { key: 'none', prompts: NO_EMBEDDING_PROMPTS, upgrade: null };
-    const host =
-      spec.provider === 'ollama' ? cfg.ai.ollama.url : spec.provider === 'custom' ? cfg.ai.custom.baseUrl : spec.provider === 'azure' ? cfg.ai.azure.endpoint : '';
+    const host = embeddingIndexHost(cfg);
     const base = `${spec.provider}:${spec.model}@${host}`;
     const auto = autoEmbeddingPrompts(spec.provider, spec.model);
     // Own prompts win; a bare "{query}" / "{text}" means "no prompt".
@@ -520,6 +520,8 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
         log.error(this.lastError);
         return;
       }
+      // A server/model/credential change may have aborted this sync as the response arrived.
+      if (signal.aborted) throw signal.reason;
       const items = pending.map((p, i) => ({ id: p.id, documentId: p.documentId, vector: vectors[i] }));
       // A manual OCR undo may evict passages while embedding is in flight.
       const existing = this.store.chunksWithMeta(items.map((item) => item.id));
