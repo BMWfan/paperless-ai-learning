@@ -39,6 +39,16 @@ describe('OpenAiCompatibleClient.complete', () => {
     const answer = await client('thinks-once').complete(messages, { maxTokens: 50 });
     expect(answer).toMatchObject({ text: 'ok', usage: { totalTokens: 300 }, truncated: false });
   });
+  it('keeps already billed usage when adaptation throws a context error', async () => {
+    let count = 0;
+    llm.reply(() => ++count === 1
+      ? { content: '', finishReason: 'length', usage: { prompt_tokens: 100, completion_tokens: 50 } }
+      : { status: 400, error: { error: { message: "This model's maximum context length is 8192 tokens. However, you requested 131000 tokens (130000 in the messages, 1000 in the completion). Please reduce the length of the messages or completion." } } });
+    const error = (await client('mistral').complete(messages, { maxTokens: 50 }).catch((e: unknown) => e)) as AiError;
+    expect(error.message).toContain('context window');
+    expect(error.info.usage).toEqual({ promptTokens: 100, completionTokens: 50, totalTokens: 150 });
+    expect(llm.chatRequests()).toHaveLength(2);
+  });
   it('sends a chat completion request and returns text and usage', async () => {
     llm.reply({ content: '{"title":"Hi"}', usage: { prompt_tokens: 12, completion_tokens: 5 } });
     const res = await client().complete(messages, { temperature: 0.3, maxTokens: 500, jsonSchema: schema });

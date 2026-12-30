@@ -171,7 +171,7 @@ export class AnthropicClient implements LlmClient {
         truncated: message.stop_reason === 'max_tokens' || message.stop_reason === 'model_context_window_exceeded',
       };
     }
-    throw new AiError('Could not find a request format the Anthropic API accepts for this model');
+    throw new AiError('Could not find a request format the Anthropic API accepts for this model', false, { usage: spent });
   }
 
   async *stream(messages: ChatMessage[], opts: CompletionOptions = {}): AsyncGenerator<StreamChunk> {

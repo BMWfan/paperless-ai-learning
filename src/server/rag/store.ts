@@ -42,6 +42,11 @@ export function metaLine(d: Pick<RagDocumentMeta, 'title' | 'correspondent' | 'd
   return parts.join(' | ');
 }
 
+/** Structured change detection must not confuse metadata containing display separators. */
+export function metadataKey(d: Pick<RagDocumentMeta, 'title' | 'correspondent' | 'documentType' | 'tags' | 'created'>): string {
+  return JSON.stringify([d.title, d.correspondent, d.documentType, d.tags, d.created]);
+}
+
 export class RagStore {
   /** Results of aggregate queries, dropped on every change (status is polled frequently). */
   private readonly cache = new Map<string, unknown>();
@@ -54,7 +59,7 @@ export class RagStore {
   }
 
   /** id → modified/hash/meta of all indexed documents (for change detection). */
-  indexedDocuments(): Map<number, { modified: string | null; meta: string; contentHash: string }> {
+  indexedDocuments(): Map<number, { modified: string | null; meta: string; metadataKey: string; contentHash: string }> {
     const rows = this.db
       .prepare('SELECT id, modified, content_hash, title, correspondent, document_type, tags, created FROM rag_documents')
       .all() as { id: number; modified: string | null; content_hash: string; title: string; correspondent: string | null; document_type: string | null; tags: string; created: string | null }[];
@@ -65,6 +70,7 @@ export class RagStore {
           modified: r.modified,
           contentHash: r.content_hash,
           meta: metaLine({ title: r.title, correspondent: r.correspondent, documentType: r.document_type, tags: splitTags(r.tags), created: r.created }),
+          metadataKey: metadataKey({ title: r.title, correspondent: r.correspondent, documentType: r.document_type, tags: splitTags(r.tags), created: r.created }),
         },
       ]),
     );
