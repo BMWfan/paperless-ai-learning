@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   // Keep the search index fresh after documents were changed by the AI or got a new text from OCR.
   engine.on('idle', () => rag.requestSync());
   engine.on('indexable', (blocked) => rag.requestDeferredSync(blocked));
-  ocr.onTextChanged = (id) => rag.invalidate(id);
+  ocr.onTextChanged = (id, discardOld) => rag.invalidate(id, discardOld);
   if (ctx.cfg.ocr.enabled && !(await ocr.isAvailable())) {
     log.warn('OCR is enabled, but its libraries are not installed (onnxruntime-node, sharp, @hyzyla/pdfium) – OCR is skipped');
   }

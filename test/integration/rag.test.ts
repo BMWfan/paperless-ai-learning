@@ -74,6 +74,34 @@ const search = async (h: Harness, body: Record<string, unknown>) => {
 };
 
 describe('deferred OCR index refresh', () => {
+  it.each([false, true])('immediately evicts explicitly reverted OCR even when processing is pending (write-back %s)', async (writeBack) => {
+    const h = await createHarness({ config: { rag: { autoSync: true } } });
+    try {
+      const original = 'Original native content.';
+      const text = 'Rejected OCR content.';
+      const doc = h.paperless.addDocument({ id: 1, title: 'Revert fixture', content: writeBack ? text : original });
+      h.ctx.repos.ocr.saveResult(1, {
+        text, chars: text.length, pages: 1, totalPages: 1, meanScore: 0.99, provider: 'test',
+        durationMs: 1, sourceModified: doc.modified, scoreBefore: 20, scoreAfter: 99, keptOriginal: false,
+      });
+      if (writeBack) h.ctx.repos.ocr.markWrittenBack(1, original, doc.modified);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)[0].text).toContain(text);
+      let waiting = new Set([1]);
+      h.rag.pendingProcessing = () => waiting;
+      await h.ocr.revert(1);
+      expect(h.rag.store.documentChunks(1)).toHaveLength(0);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)).toHaveLength(0);
+      waiting = new Set();
+      h.rag.requestDeferredSync(true);
+      await h.rag.sync();
+      expect(h.rag.store.documentChunks(1)[0].text).toContain(original);
+    } finally {
+      await h.close();
+    }
+  });
+
   it('keeps old passages during active processing and replaces them when the queue is paused', async () => {
     const h = await createHarness({ config: { rag: { autoSync: true } } });
     try {

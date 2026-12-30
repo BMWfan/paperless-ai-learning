@@ -148,12 +148,12 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   }
 
   /** The text of a document changed without Paperless noticing (local OCR text): index it again. */
-  invalidate(documentId: number): void {
+  invalidate(documentId: number, discardOld = false): void {
     this.invalidated.set(documentId, ++this.invalidationGeneration);
     this.persistInvalidations();
     // With automatic refresh keep the last searchable passages until the replacement is ready.
-    // When auto-sync is disabled, retain the previous explicit invalidation behavior.
-    if (!this.cfg.rag.autoSync) {
+    // A user undo must immediately evict the rejected text; so must manual-sync-only mode.
+    if (discardOld || !this.cfg.rag.autoSync) {
       for (const chunkId of this.store.deleteDocument(documentId)) this.vectors.remove(chunkId);
     }
     this.requestSync();
@@ -520,8 +520,11 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
         return;
       }
       const items = pending.map((p, i) => ({ id: p.id, documentId: p.documentId, vector: vectors[i] }));
-      this.store.saveEmbeddings(items);
-      for (const it of items) this.vectors.add(it.id, it.documentId, it.vector);
+      // A manual OCR undo may evict passages while embedding is in flight.
+      const existing = this.store.chunksWithMeta(items.map((item) => item.id));
+      const valid = items.filter((item) => existing.has(item.id));
+      this.store.saveEmbeddings(valid);
+      for (const it of valid) this.vectors.add(it.id, it.documentId, it.vector);
       done += pending.length;
     }
     log.info(`Embedded ${done} passages in ${((Date.now() - started) / 1000).toFixed(1)} s`);
