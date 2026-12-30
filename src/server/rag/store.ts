@@ -230,6 +230,12 @@ export class RagStore {
       .all(documentId) as StoredChunk[];
   }
 
+  /** Bounded adjacent passages for context backfill; never load a whole long document. */
+  chunksNear(documentId: number, index: number): StoredChunk[] {
+    return this.db.prepare('SELECT id, document_id AS documentId, idx, text FROM rag_chunks WHERE document_id = ? AND idx BETWEEN ? AND ? ORDER BY idx LIMIT 3')
+      .all(documentId, Math.max(0, index - 1), index + 1) as StoredChunk[];
+  }
+
   /** Documents matching metadata filters (used for soft boosts and hard filters). */
   documentsWhere(filter: {
     correspondents?: string[];
