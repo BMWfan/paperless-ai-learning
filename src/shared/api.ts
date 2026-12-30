@@ -223,7 +223,7 @@ export type ChatStreamEvent =
   | { type: 'sources'; sources: RagSource[] }
   | { type: 'status'; message: string }
   | { type: 'delta'; text: string }
-  | { type: 'done'; usage?: { promptTokens: number; completionTokens: number; totalTokens: number }; model?: string }
+  | { type: 'done'; usage?: { promptTokens: number; completionTokens: number; totalTokens: number }; model?: string; truncated?: boolean }
   | { type: 'error'; message: string };
 
 export interface SessionInfo {

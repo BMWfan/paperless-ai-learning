@@ -254,6 +254,7 @@ export class OllamaClient implements LlmClient {
           thinkingModels.add(this.key); // next requests get room for the thinking
           throw new AiError('The model used its whole output budget before answering – usually for thinking. Please try again.');
         }
+        if (chunk.done_reason === 'length') yield { type: 'truncated' };
         yield { type: 'usage', usage: usage(chunk) };
         break;
       }

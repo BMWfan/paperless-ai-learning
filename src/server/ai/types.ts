@@ -31,7 +31,7 @@ export interface CompletionResult {
   truncated?: boolean;
 }
 
-export type StreamChunk = { type: 'delta'; text: string } | { type: 'usage'; usage: Usage };
+export type StreamChunk = { type: 'delta'; text: string } | { type: 'usage'; usage: Usage } | { type: 'truncated' };
 
 export interface LlmClient {
   readonly provider: string;

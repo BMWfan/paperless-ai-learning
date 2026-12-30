@@ -195,6 +195,7 @@ export class AnthropicClient implements LlmClient {
             throw new AiError('The model used its whole output budget before answering – usually for thinking. Please try again.');
           }
         }
+        if (message.stop_reason === 'max_tokens' || message.stop_reason === 'model_context_window_exceeded') yield { type: 'truncated' };
         yield { type: 'usage', usage: toUsage(message.usage) };
         return;
       } catch (err) {

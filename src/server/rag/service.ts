@@ -818,6 +818,7 @@ Return JSON {"query": string, "keywords": string[]}:
 
     yield { type: 'status', message: 'Writing answer…' };
     let usage: Usage | undefined;
+    let truncated = false;
     let text = '';
     const started = Date.now();
     for await (const chunk of llm.stream([{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: user }], {
@@ -828,7 +829,8 @@ Return JSON {"query": string, "keywords": string[]}:
       if (chunk.type === 'delta') {
         text += chunk.text;
         yield { type: 'delta', text: chunk.text };
-      } else usage = chunk.usage;
+      } else if (chunk.type === 'usage') usage = chunk.usage;
+      else truncated = true;
     }
     const finalUsage = usage ?? {
       promptTokens: estimateTokens(system + user),
@@ -836,6 +838,6 @@ Return JSON {"query": string, "keywords": string[]}:
       totalTokens: estimateTokens(system + user) + estimateTokens(text),
     };
     this.ctx.recordUsage('rag', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started });
-    yield { type: 'done', usage: finalUsage, model: llm.model };
+    yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };
   }
 }

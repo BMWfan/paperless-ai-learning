@@ -269,6 +269,19 @@ describe('RAG with embeddings (hybrid search)', () => {
     });
   });
 
+  it('marks a RAG answer that stops at the output limit in both APIs', async () => {
+    h.llm.reply((req: ChatRequestInfo) => req.system.startsWith('You prepare searches') ? chatHandler(req) : { content: 'The answer is incomplete', finishReason: 'length' });
+    try {
+      const stream = await h.inject({ method: 'POST', url: '/api/rag/chat', headers: h.apiKeyHeaders(), payload: { question: 'electricity bill amount' } });
+      expect(stream.statusCode).toBe(200);
+      expect(parseSsePayload(stream.payload).at(-1)).toMatchObject({ type: 'done', truncated: true });
+      const legacy = await h.inject({ method: 'POST', url: '/api/rag/ask', headers: h.apiKeyHeaders(), payload: { question: 'electricity bill amount' } });
+      expect(legacy.json()).toMatchObject({ answer: 'The answer is incomplete', truncated: true });
+    } finally {
+      h.llm.reply(chatHandler);
+    }
+  });
+
   it('indexes a queued document after the AI gives it final metadata, but includes it during a full rebuild', async () => {
     const restore = h.rag.pendingProcessing;
     let waiting = new Set([9]);

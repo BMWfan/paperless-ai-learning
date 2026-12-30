@@ -299,6 +299,12 @@ describe('OpenAiCompatibleClient.complete', () => {
 });
 
 describe('OpenAiCompatibleClient.stream', () => {
+  it('marks a partial answer cut off by the output limit', async () => {
+    llm.reply({ content: 'Half an answer', finishReason: 'length', usage: { prompt_tokens: 7, completion_tokens: 4 } });
+    const result = await collect(client().stream(messages));
+    expect(result.text).toBe('Half an answer');
+    expect(result.chunks.slice(-2).map((chunk) => chunk.type)).toEqual(['truncated', 'usage']);
+  });
   it('yields deltas and usage', async () => {
     llm.reply({ content: 'Hello streaming world', chunkSize: 3, usage: { prompt_tokens: 7, completion_tokens: 4 } });
     const { text, chunks } = await collect(client().stream(messages, { temperature: 0.1, maxTokens: 50 }));

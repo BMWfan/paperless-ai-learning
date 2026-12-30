@@ -325,6 +325,7 @@ export class OpenAiCompatibleClient implements LlmClient {
       this.caps.reasoning = true; // next requests get the reasoning budget
       throw outOfBudget(undefined);
     }
+    if (finish === 'length') yield { type: 'truncated' };
     if (usage) yield { type: 'usage', usage };
   }
 
