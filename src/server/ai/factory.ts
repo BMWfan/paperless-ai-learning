@@ -238,7 +238,7 @@ export function createRemoteEmbeddingClient(cfg: AppConfig): EmbeddingClient | n
   if (!connection) return null;
   const { baseUrl, apiKey, apiVersion, keepAlive, separate } = connection;
   // Do not redirect credentials or document text to a different endpoint.
-  const redirect: RequestRedirect | undefined = separate ? 'manual' : undefined;
+  const redirect: RequestInit['redirect'] | undefined = separate ? 'manual' : undefined;
   const protect = (client: EmbeddingClient) => separate ? protectSeparateEmbedder(client) : client;
   if (separate && !baseUrl) throw new AiError('Separate embedding server URL is missing (RAG settings)');
   switch (spec.provider) {

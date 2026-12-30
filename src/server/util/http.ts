@@ -47,7 +47,7 @@ export interface RequestOptions {
   retryDelayMs?: number;
   signal?: AbortSignal;
   responseType?: ResponseType;
-  redirect?: RequestRedirect;
+  redirect?: RequestInit['redirect'];
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>

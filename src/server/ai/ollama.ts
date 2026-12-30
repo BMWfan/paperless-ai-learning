@@ -287,7 +287,7 @@ export class OllamaClient implements LlmClient {
 
 export class OllamaEmbeddingClient implements EmbeddingClient {
   readonly id: string;
-  constructor(private readonly opts: { baseUrl: string; model: string; apiKey?: string; batchSize?: number; keepAlive?: string; redirect?: RequestRedirect }) {
+  constructor(private readonly opts: { baseUrl: string; model: string; apiKey?: string; batchSize?: number; keepAlive?: string; redirect?: RequestInit['redirect'] }) {
     this.id = `ollama:${opts.model}`;
   }
 

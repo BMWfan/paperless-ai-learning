@@ -377,7 +377,7 @@ export class OpenAiEmbeddingClient implements EmbeddingClient {
       model: string;
       azure?: { apiVersion: string };
       batchSize?: number;
-      redirect?: RequestRedirect;
+      redirect?: RequestInit['redirect'];
     },
   ) {
     this.id = `openai:${opts.model}`;
