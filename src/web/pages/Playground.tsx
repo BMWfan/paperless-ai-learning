@@ -59,6 +59,7 @@ export default function PlaygroundPage() {
   const pickedManually = useRef(false);
   const [runs, setRuns] = useState<Record<number, RunState>>({});
   const [running, setRunning] = useState(false);
+  const runActive = useRef(false);
   const [stopRequested, setStopRequested] = useState(false);
   const [saving, setSaving] = useState(false);
   const [documentIds, setDocumentIds] = useState('');
@@ -91,7 +92,7 @@ export default function PlaygroundPage() {
     if (docs.data && !pickedManually.current) setSelected(new Map(docs.data.slice(0, 6).map((d) => [d.id, d])));
   }, [docs.data]);
   const pick = (fn: (prev: Map<number, DocumentSummary>) => Map<number, DocumentSummary>) => {
-    if (idsRequest.current || running) return;
+    if (idsRequest.current || runActive.current) return;
     pickedManually.current = true;
     setIdsError('');
     setSelected(fn);
@@ -99,7 +100,7 @@ export default function PlaygroundPage() {
   const results = docs.data ?? [];
   const shownDocs = [...selected.values(), ...results.filter((d) => !selected.has(d.id))];
   const selectById = async () => {
-    if (!documentIds.trim() || idsRequest.current || running) return;
+    if (!documentIds.trim() || idsRequest.current || runActive.current) return;
     pickedManually.current = true;
     setSelected(new Map());
     setRuns({});
@@ -133,9 +134,11 @@ export default function PlaygroundPage() {
     [],
   );
   const run = async () => {
-    if (idsRequest.current || running) return;
+    if (idsRequest.current || runActive.current) return;
     const ids = [...selected.keys()];
     if (!ids.length) return toast.info('Select at least one document');
+    runActive.current = true;
+    pickedManually.current = true;
     setRunning(true);
     setStopRequested(false);
     stopRef.current = false;
@@ -150,6 +153,7 @@ export default function PlaygroundPage() {
         setRuns((r) => ({ ...r, [id]: { status: 'error', error: errorMessage(err) } }));
       }
     }
+    runActive.current = false;
     setRunning(false);
   };
 
