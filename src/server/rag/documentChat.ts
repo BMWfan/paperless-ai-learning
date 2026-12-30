@@ -19,11 +19,15 @@ export function selectRelevantContent(content: string, question: string, budgetT
   const scored = chunks.map((text, idx) => ({ idx, text, score: overlapScore(text, terms) + (idx === 0 ? 0.3 : 0) }));
   const chosen: typeof scored = [];
   let used = 0;
-  for (const c of [...scored].sort((a, b) => b.score - a.score)) {
-    const t = estimateTokens(c.text);
+  const ranked = [...scored].sort((a, b) => b.score - a.score);
+  for (const c of ranked) {
+    const t = estimateTokens(c.text) + (chosen.length ? estimateTokens('\n[…]\n') : 0);
     if (used + t > budgetTokens) continue;
     chosen.push(c);
     used += t;
+  }
+  if (!chosen.length && ranked.length && budgetTokens > 0) {
+    return { text: truncateToTokens(ranked[0].text, budgetTokens).text, partial: true };
   }
   return {
     text: chosen
@@ -86,15 +90,18 @@ ${facts}`;
   const selected = content ? selectRelevantContent(content, question, budget) : { text: '', partial: false };
   if (selected.partial) yield { type: 'status', message: 'The document is long – using the most relevant passages.' };
   const system = `${systemBase}\n\nDocument content${selected.partial ? ' (relevant excerpts)' : ''}:\n"""\n${
-    selected.text || '(this document has no text content)'
+    selected.text || (content ? '(No document excerpt fits the configured context)' : '(this document has no text content)')
   }\n"""`;
 
+  const messages: ChatMessage[] = [{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: truncateToTokens(question, 2000).text }];
+  const estimatedPrompt = messages.reduce((total, msg) => total + estimateTokens(msg.content), 0);
+  if (estimatedPrompt + maxAnswer > contextWindow) throw new Error('Configured chat context budget exceeded');
   verifyConnection();
   const started = Date.now();
   let usage: Usage | undefined;
   let truncated = false;
   let text = '';
-  for await (const chunk of llm.stream([{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: truncateToTokens(question, 2000).text }], {
+  for await (const chunk of llm.stream(messages, {
     temperature: Math.min(ai.temperature, 0.5),
     maxTokens: maxAnswer,
     signal,
@@ -106,9 +113,9 @@ ${facts}`;
     else truncated = true;
   }
   const finalUsage = usage ?? {
-    promptTokens: estimateTokens(system),
+    promptTokens: estimatedPrompt,
     completionTokens: estimateTokens(text),
-    totalTokens: estimateTokens(system) + estimateTokens(text),
+    totalTokens: estimatedPrompt + estimateTokens(text),
   };
   ctx.recordUsage('chat', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started }, documentId, llm.provider);
   yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };

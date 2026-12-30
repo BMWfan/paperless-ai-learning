@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHarness, type Harness } from '../helpers/appHarness.js';
 import { MockLlm } from '../helpers/mockLlm.js';
-import { documentChat } from '../../src/server/rag/documentChat.js';
-import { effectiveChatAi } from '../../src/server/ai/factory.js';
+import { documentChat, selectRelevantContent } from '../../src/server/rag/documentChat.js';
+import { effectiveChatAi, azureDeploymentUrl } from '../../src/server/ai/factory.js';
 import { defaultConfig } from '../../src/server/config/schema.js';
 
 let h: Harness | undefined;
@@ -68,6 +68,40 @@ describe('explicit chat provider and instructions', () => {
     await expect(archiveChat(h, 'test')).rejects.toThrow('OpenAI API key is missing');
     expect(h.llm.chatRequests()).toHaveLength(0);
     expect(h.ctx.llm().provider).toBe('custom');
+  });
+
+  it('preflights the selected provider at the actual HTTP chat route', async () => {
+    h = await createHarness({ config: { ai: { provider: 'openai', openai: { apiKey: '' } }, rag: { chatProvider: 'custom', queryExpansion: false } } });
+    h.llm.reply('Synthetic HTTP answer');
+    const valid = await h.inject({ method: 'POST', url: '/api/rag/chat', headers: h.apiKeyHeaders(), payload: { question: 'test' } });
+    expect(valid.statusCode).toBe(200);
+    expect(valid.body).toContain('"type":"done"');
+    expect(h.llm.chatRequests()).toHaveLength(1);
+    h.ctx.config.update({ rag: { chatProvider: 'openai' } });
+    h.llm.clearRequests();
+    const invalid = await h.inject({ method: 'POST', url: '/api/rag/chat', headers: h.apiKeyHeaders(), payload: { question: 'test' } });
+    expect(invalid.statusCode).toBeGreaterThanOrEqual(400);
+    expect(invalid.body).toContain('OpenAI API key is missing');
+    expect(h.llm.chatRequests()).toHaveLength(0);
+  });
+
+  it('rejects conflicting deployment-qualified Azure URLs and builds a selected deployment on a resource endpoint', () => {
+    const cfg = defaultConfig();
+    cfg.rag.chatProvider = 'azure';
+    cfg.rag.chatModel = 'chat-model';
+    cfg.ai.azure.endpoint = 'https://azure.example/openai/deployments/processing-model';
+    expect(() => effectiveChatAi(cfg)).toThrow('Azure resource endpoint');
+    cfg.ai.azure.endpoint = 'https://azure.example';
+    const ai = effectiveChatAi(cfg);
+    expect(azureDeploymentUrl(ai.azure.endpoint, ai.azure.deployment)).toBe('https://azure.example/openai/deployments/chat-model');
+    expect(cfg.ai.azure.deployment).not.toBe('chat-model');
+  });
+
+  it('uses a bounded excerpt for dense long nonempty documents rather than claiming no text', () => {
+    const selected = selectRelevantContent('needle evidence. '.repeat(400), 'needle', 30);
+    expect(selected.partial).toBe(true);
+    expect(selected.text).toContain('needle');
+    expect(selectRelevantContent('needle evidence. '.repeat(400), 'needle', 0).text).toBe('');
   });
 
   it('rejects a chat preference/context change before sending the pending query to a provider', async () => {

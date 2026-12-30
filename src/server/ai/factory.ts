@@ -59,6 +59,16 @@ export function withModel(ai: AppConfig['ai'], model: string): AppConfig['ai'] {
 export function effectiveChatAi(cfg: AppConfig): AppConfig['ai'] {
   const { chatProvider, chatModel, chatTokenLimit } = cfg.rag;
   const ai = { ...cfg.ai, provider: chatProvider === 'processing' ? cfg.ai.provider : chatProvider, tokenLimit: chatTokenLimit || cfg.ai.tokenLimit };
+  if (chatModel && ai.provider === 'azure' && ai.azure.endpoint) {
+    // A fully qualified Azure endpoint takes precedence over the deployment argument.
+    // Never claim an overridden chat deployment while sending to the old one.
+    let parsed: URL;
+    try { parsed = new URL(ai.azure.endpoint); } catch { throw new AiError('Invalid Azure chat endpoint'); }
+    const match = /\/openai\/deployments\/([^/]+)\/?$/i.exec(parsed.pathname);
+    if (parsed.search || parsed.hash || match) {
+      throw new AiError('Use an Azure resource endpoint for a different chat deployment');
+    }
+  }
   return chatModel ? withModel(ai, chatModel) : ai;
 }
 
