@@ -237,13 +237,41 @@ describe('browser sign-in and UI protection', () => {
   it('applies the same CSP to /index.html and SPA routes', async () => {
     const dir = makeTempDir();
     fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><title>Paperless-AI</title>');
+    fs.mkdirSync(path.join(dir, 'assets', '.hidden'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'console.log("fixture");');
+    fs.writeFileSync(path.join(dir, 'assets', 'app.css'), 'body { color: black; }');
+    fs.writeFileSync(path.join(dir, '.private'), 'private-fixture-marker');
+    fs.writeFileSync(path.join(dir, 'assets', '.hidden', 'secret.txt'), 'private-fixture-marker');
     const ui = await createHarness({ staticDir: dir });
     try {
       for (const url of ['/', '/documents', '/index.html']) {
         const res = await ui.app.inject({ method: 'GET', url });
         expect(res.statusCode, url).toBe(200);
         expect(String(res.headers['content-security-policy']), url).toContain("frame-ancestors 'self'");
+        expect(res.headers['cache-control'], url).toBe('no-cache');
       }
+      for (const [url, type, content] of [
+        ['/assets/app.js', /javascript/, 'console.log("fixture");'],
+        ['/assets/app.css', /text\/css/, 'body { color: black; }'],
+      ] as const) {
+        const res = await ui.app.inject({ method: 'GET', url });
+        expect(res.statusCode, url).toBe(200);
+        expect(res.headers['content-type'], url).toMatch(type);
+        expect(res.headers['cache-control'], url).toContain('immutable');
+        expect(res.body, url).toBe(content);
+      }
+      expect((await ui.app.inject({ method: 'GET', url: '/assets/missing.js' })).statusCode).toBe(404);
+      for (const url of ['/.private', '/assets/.hidden/secret.txt', '/assets/%2ehidden/secret.txt']) {
+        const res = await ui.app.inject({ method: 'GET', url });
+        expect(res.body, url).not.toContain('private-fixture-marker');
+      }
+      const spec = await ui.app.inject({ method: 'GET', url: '/api-docs/json' });
+      expect(spec.statusCode).toBe(200);
+      expect(spec.json().openapi).toMatch(/^3\./);
+      const initializer = await ui.app.inject({ method: 'GET', url: '/api-docs/static/swagger-initializer.js' });
+      expect(initializer.statusCode).toBe(200);
+      expect(initializer.body).toContain('X-Requested-With');
+      expect(initializer.body).toContain('Paperless-AI');
     } finally {
       await ui.close();
       fs.rmSync(dir, { recursive: true, force: true });

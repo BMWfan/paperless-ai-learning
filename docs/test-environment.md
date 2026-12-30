@@ -156,7 +156,7 @@ Artifact uploads keep the default archive format/names; download-artifact8
 fails on digest mismatch instead of merely warning. This is intentional.
 The manual github-script action still loads local CommonJS policy modules.
 No workflow trigger, permission, publication gate or legacy model guard changes.
-The unrelated stale-bot action/authentication remains tracked in #39/PR#40.
+The stale-bot action now uses the reviewed v11 commit; its issue-only opt-in schedule and permissions remain unchanged. Qualify against synthetic mocked issues without dispatching the live schedule.
 Manual-only legacy experiments and publication are statically checked, never
 dispatched to validate this update. Revert the isolated maintenance commit to
 roll back action references. Current PR CI provides execution evidence; offline

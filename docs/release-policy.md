@@ -11,7 +11,7 @@ release, registry push or deployment. Existing Git tags and images are retained.
 | --- | --- |
 | Pull request | Learning/integration tests, offline policy tests and a container build when its build inputs change. No registry login or push. |
 | Push to main | Learning/integration tests for the actual commit, offline policy checks and relevant build checks. No publishing. |
-| Schedule | No image publishing. The unrelated existing stale workflow is unchanged. |
+| Schedule | No image publishing. The existing opt-in stale workflow remains issue-only. |
 | Published GitHub release | No image push or Discord webhook. |
 | Manual publication | Existing version tag + full tested main commit; explicitly selected latest flag; preflight then owner-approved protected environment. GHCR only. |
 
@@ -109,4 +109,4 @@ To disable publishing, remove/set false `GHCR_PUBLISH_ENABLED` and cancel pendin
 publication jobs (variable changes alone do not cancel a running push). A rollback
 PR can remove the manual workflow while retaining read-only checks. Do not restore
 automatic Nightly/release pushes or Discord as an incidental rollback. Existing
-images/tags remain untouched. Stale automation is a separately pending decision.
+images/tags remain untouched. Stale automation retains the existing opt-in issue policy. Its v11 action update is pinned to the reviewed revision; the scheduled workflow is not dispatched for qualification.

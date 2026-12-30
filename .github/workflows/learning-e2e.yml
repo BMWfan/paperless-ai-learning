@@ -49,7 +49,9 @@ jobs:
           set -eu
           db_major="$(docker compose -f docker-compose.test.yml exec -T db psql -U test -d paperless_test -Atc 'SHOW server_version_num')"
           case "$db_major" in 16????) ;; *) echo "Unexpected database version"; exit 1 ;; esac
-          docker compose -f docker-compose.test.yml exec -T redis redis-cli INFO server | tr -d '\r' | grep -Fx 'redis_version:8.12.2'
+          redis_expected="$(docker compose -f docker-compose.test.yml config --images | sed -n 's/^redis:\([0-9.]*\)-alpine$/\1/p')"
+          test -n "$redis_expected"
+          docker compose -f docker-compose.test.yml exec -T redis redis-cli INFO server | tr -d '\r' | grep -Fx "redis_version:$redis_expected"
       - name: Native API, typed extraction, provenance and current-number patterns
         run: docker compose -f docker-compose.test.yml run --rm --no-deps runner
       - name: Setup security HTTP regression gates (isolated fixture)
