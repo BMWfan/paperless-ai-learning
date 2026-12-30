@@ -403,6 +403,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     }
 
     // Fetch content of new/changed documents in batches and (re)chunk them.
+    let unchanged = 0;
     for (let i = 0; i < toUpdate.length; i += FETCH_BATCH) {
       if (signal.aborted) throw signal.reason;
       this.setProgress('reading documents', i, toUpdate.length);
@@ -412,13 +413,21 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
       for (const m of batch) {
         // OCR text that was not written back to Paperless replaces the Paperless text.
         const content = normalizeContent(this.ctx.repos.ocr.localText(m.id, m.modified) ?? byId.get(m.id) ?? '');
+        const contentHash = createHash('sha1').update(content).digest('hex');
+        const prev = indexed.get(m.id);
+        if (!full && prev && prev.contentHash === contentHash && prev.meta === metaLine(m)) {
+          this.store.touchDocument(m.id, m.modified);
+          unchanged++;
+          continue;
+        }
         const chunks = content ? chunkText(content) : [m.title];
         this.vectors.removeDocument(m.id);
-        this.store.upsertDocument({ ...m, contentHash: createHash('sha1').update(content).digest('hex') }, chunks);
+        this.store.upsertDocument({ ...m, contentHash }, chunks);
       }
     }
 
-    if (toUpdate.length || removed) log.info(`Index updated: ${toUpdate.length} documents (re)indexed, ${removed} removed`);
+    const reindexed = toUpdate.length - unchanged;
+    if (reindexed || removed) log.info(`Index updated: ${reindexed} documents (re)indexed, ${removed} removed`);
     await this.embedPending(signal);
     this.lastSyncAt = Date.now();
     this.ctx.repos.kv.set('rag_last_sync', this.lastSyncAt);
@@ -516,7 +525,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     //    a generic word) are ranked behind complete matches and contribute less.
     const match = buildFtsQuery(terms);
     if (match) {
-      const hits = this.store.ftsSearch(match, CANDIDATES * 2).filter((h) => !allowDocs || allowDocs.has(h.documentId)).slice(0, CANDIDATES);
+      const hits = this.store.ftsSearch(match, CANDIDATES, allowDocs);
       const toStem = (t: string) => (t.length >= 4 && !/^\d+$/.test(t) ? stem(t) : t);
       const qStems = queryTerms(question).map(toStem);
       const kStems = queryTerms(keywords.join(' ')).map(toStem).filter((k) => !qStems.includes(k));

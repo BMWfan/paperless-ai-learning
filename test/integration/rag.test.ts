@@ -269,6 +269,19 @@ describe('RAG with embeddings (hybrid search)', () => {
     });
   });
 
+  it('retains existing embeddings when only the document modification timestamp changes', async () => {
+    h.paperless.clearRequests();
+    h.llm.clearRequests();
+    h.paperless.editDocument(1, {});
+    await h.rag.sync();
+    expect(h.paperless.calls('GET', '/api/documents/').filter((r) => r.query.id__in)).toHaveLength(1);
+    expect(h.llm.embeddingRequests()).toHaveLength(0);
+    expect(h.rag.status().embedded).toBe(h.rag.status().chunks);
+    h.paperless.clearRequests();
+    await h.rag.sync();
+    expect(h.paperless.calls('GET', '/api/documents/').filter((r) => r.query.id__in)).toHaveLength(0);
+  });
+
   it('re-indexes changed documents only', async () => {
     h.paperless.clearRequests();
     h.llm.clearRequests();
