@@ -126,6 +126,8 @@ export const documentRoutes =
               prompt: z.string().max(50_000).optional(),
               /** Processing settings for this analysis only (prompt wizard test). */
               processing: z.record(z.string(), z.unknown()).optional(),
+              /** Test an explicit prompt with the matching rule's settings instead of global settings. */
+              ruleSettings: z.boolean().optional(),
             })
             .nullish(),
         },
@@ -137,7 +139,7 @@ export const documentRoutes =
           : undefined;
         // The manual review analyses like the automatic processing: with the prompt rule that applies.
         const prompt = req.body?.prompt?.trim() || undefined;
-        const rule = prompt || processing ? null : await matchPromptRule(ctx, doc);
+        const rule = processing || (prompt && !req.body?.ruleSettings) ? null : await matchPromptRule(ctx, doc);
         const result = await analyzeContent(ctx, ocr.storedText(doc) ?? doc.content ?? '', {
           feature: prompt || processing ? 'playground' : 'manual',
           documentId: doc.id,
@@ -286,7 +288,8 @@ export const documentRoutes =
               entry.turns.splice(0, Math.max(0, entry.turns.length - 20));
               entry.at = Date.now();
               remember(key, entry);
-              return 'data: [DONE]\n\n';
+              const cut = e.truncated ? `data: ${JSON.stringify({ content: '\n\n*(The answer was cut off at the output limit.)*' })}\n\n` : '';
+              return `${cut}data: [DONE]\n\n`;
             }
             return '';
           },

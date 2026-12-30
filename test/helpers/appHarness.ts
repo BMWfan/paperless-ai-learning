@@ -35,6 +35,7 @@ export interface HarnessOptions {
   configured?: boolean;
   memoryDb?: boolean;
   env?: Record<string, string | undefined>;
+  staticDir?: string;
 }
 
 export interface Harness {
@@ -102,8 +103,8 @@ export async function createHarness(opts: HarnessOptions = {}): Promise<Harness>
   const ocr = new OcrService(ctx, () => ocrEngine);
   const engine = new ProcessingEngine(ctx, ocr);
   const rag = new RagService(ctx);
-  ocr.onTextChanged = (id) => rag.invalidate(id);
-  const app = await buildApp({ ctx, engine, rag, ocr });
+  ocr.onTextChanged = (id, discardOld) => rag.invalidate(id, discardOld);
+  const app = await buildApp({ ctx, engine, rag, ocr }, { staticDir: opts.staticDir });
   await app.ready();
 
   let cookie: string | null = null;
@@ -118,7 +119,8 @@ export async function createHarness(opts: HarnessOptions = {}): Promise<Harness>
     paperless,
     llm,
     dataDir,
-    inject: (o) => app.inject(o),
+    // Simulate the same-app header in normal integration calls. Raw app.inject tests the boundary.
+    inject: (o) => app.inject({ ...o, headers: { 'x-requested-with': 'Paperless-AI', ...o.headers } }),
     async login(username = TEST_USER, password = TEST_PASSWORD) {
       if (cookie && username === TEST_USER && password === TEST_PASSWORD) return cookie;
       if (!ctx.repos.users.byUsername(username)) ctx.repos.users.create(username, await hashPassword(password));

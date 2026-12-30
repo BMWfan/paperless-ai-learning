@@ -31,9 +31,10 @@ import { normalizeName } from '../paperless/metadata.js';
 import { chunkText } from './chunker.js';
 import { archiveFacts } from './facts.js';
 import { LocalEmbedder, localEmbeddingsAvailable } from './localEmbedder.js';
-import { metaLine, RagStore, type ChunkWithMeta, type RagDocumentMeta } from './store.js';
+import { metaLine, metadataKey, RagStore, type ChunkWithMeta, type RagDocumentMeta } from './store.js';
 import { asksForRecency, buildFtsQuery, makeSnippet, mentionedMonths, mentionedYears, queryTerms, stem } from './text.js';
 import { VectorIndex } from './vectorIndex.js';
+import { localDay } from '../../shared/dates.js';
 
 const log = logger.child({ module: 'rag' });
 
@@ -82,10 +83,28 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   private cron: Cron | null = null;
   private stopped = false;
   private pendingResync = false;
+  // Persist generations so a restart during deferred processing cannot lose a local OCR change.
+  private readonly invalidated = new Map<number, number>();
+  private invalidationGeneration = 0;
+  private persistInvalidations(): void {
+    this.ctx.repos.kv.set('rag_invalidated_documents', [...this.invalidated]);
+  }
+  private clearInvalidation(id: number, generation: number | undefined): void {
+    if (generation !== undefined && this.invalidated.get(id) === generation) {
+      this.invalidated.delete(id);
+      this.persistInvalidations();
+    }
+  }
+  /** Pending analysis documents can be indexed after the AI has supplied final metadata. */
+  pendingProcessing: () => ReadonlySet<number> = () => new Set();
 
   constructor(private readonly ctx: AppContext) {
     super();
     this.store = new RagStore(ctx.db);
+    for (const [id, generation] of ctx.repos.kv.get<[number, number][]>('rag_invalidated_documents') ?? []) {
+      this.invalidated.set(id, generation);
+      this.invalidationGeneration = Math.max(this.invalidationGeneration, generation);
+    }
     this.lastSyncAt = ctx.repos.kv.get<number>('rag_last_sync') ?? null;
     ctx.config.on('change', (next, prev) => this.onConfigChange(next, prev));
   }
@@ -130,14 +149,25 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   }
 
   /** The text of a document changed without Paperless noticing (local OCR text): index it again. */
-  invalidate(documentId: number): void {
-    for (const chunkId of this.store.deleteDocument(documentId)) this.vectors.remove(chunkId);
+  invalidate(documentId: number, discardOld = false): void {
+    this.invalidated.set(documentId, ++this.invalidationGeneration);
+    this.persistInvalidations();
+    // With automatic refresh keep the last searchable passages until the replacement is ready.
+    // A user undo must immediately evict the rejected text; so must manual-sync-only mode.
+    if (discardOld || !this.cfg.rag.autoSync) {
+      for (const chunkId of this.store.deleteDocument(documentId)) this.vectors.remove(chunkId);
+    }
     this.requestSync();
+  }
+
+  /** Called after active work settles, or a pause/outage makes queued documents indexable. */
+  requestDeferredSync(queueBlocked: boolean): void {
+    if (queueBlocked || this.invalidated.size) this.requestSync();
   }
 
   /** Called by the processing engine after documents were changed. */
   requestSync(): void {
-    if (!this.enabled || !this.cfg.rag.autoSync || !this.ctx.isConfigured()) return;
+    if (this.stopped || !this.enabled || !this.cfg.rag.autoSync || !this.ctx.isConfigured()) return;
     if (this.syncing) this.pendingResync = true;
     else void this.sync().catch(() => undefined);
   }
@@ -360,6 +390,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   private async runSync(full: boolean, signal: AbortSignal): Promise<void> {
     if (!this.ctx.isConfigured()) throw new Error('Setup is not complete');
     const started = Date.now();
+    const invalidated = new Map(this.invalidated);
     this.lastError = null;
     await this.ensureVectors();
     const client = this.ctx.paperless();
@@ -388,11 +419,18 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     const indexed = this.store.indexedDocuments();
     const present = new Set<number>();
     const toUpdate: Omit<RagDocumentMeta, 'contentHash'>[] = [];
+    const waiting = full ? new Set<number>() : this.pendingProcessing();
+    let deferred = 0;
     for (const d of docs) {
       present.add(d.id);
+      // Do not remove old indexed passages, just skip duplicate embedding work while processing is active.
+      if (waiting.has(d.id)) {
+        deferred++;
+        continue;
+      }
       const m = describe(d);
       const prev = indexed.get(d.id);
-      if (full || !prev || prev.modified !== m.modified || prev.meta !== metaLine(m)) toUpdate.push(m);
+      if (full || !prev || prev.modified !== m.modified || prev.metadataKey !== metadataKey(m) || invalidated.has(m.id)) toUpdate.push(m);
     }
     let removed = 0;
     for (const id of indexed.keys()) {
@@ -402,7 +440,13 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
       }
     }
 
+    for (const [id, generation] of invalidated) {
+      if (!present.has(id)) this.clearInvalidation(id, generation);
+    }
+
     // Fetch content of new/changed documents in batches and (re)chunk them.
+    let unchanged = 0;
+    let skipped = 0;
     for (let i = 0; i < toUpdate.length; i += FETCH_BATCH) {
       if (signal.aborted) throw signal.reason;
       this.setProgress('reading documents', i, toUpdate.length);
@@ -410,15 +454,32 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
       const contents = await client.listDocuments({ ids: batch.map((b) => b.id), fields: ['id', 'content'], pageSize: FETCH_BATCH });
       const byId = new Map(contents.map((c) => [c.id, c.content ?? '']));
       for (const m of batch) {
+        const generation = invalidated.get(m.id);
+        // A newer change during the async fetch belongs to the coalesced next sync.
+        if (generation !== this.invalidated.get(m.id) || !byId.has(m.id)) {
+          skipped++;
+          continue;
+        }
         // OCR text that was not written back to Paperless replaces the Paperless text.
         const content = normalizeContent(this.ctx.repos.ocr.localText(m.id, m.modified) ?? byId.get(m.id) ?? '');
+        const contentHash = createHash('sha1').update(content).digest('hex');
+        const prev = indexed.get(m.id);
+        if (!full && prev && prev.contentHash === contentHash && prev.metadataKey === metadataKey(m)) {
+          this.store.touchDocument(m.id, m.modified);
+          this.clearInvalidation(m.id, generation);
+          unchanged++;
+          continue;
+        }
         const chunks = content ? chunkText(content) : [m.title];
+        this.store.upsertDocument({ ...m, contentHash }, chunks);
         this.vectors.removeDocument(m.id);
-        this.store.upsertDocument({ ...m, contentHash: createHash('sha1').update(content).digest('hex') }, chunks);
+        this.clearInvalidation(m.id, generation);
       }
     }
 
-    if (toUpdate.length || removed) log.info(`Index updated: ${toUpdate.length} documents (re)indexed, ${removed} removed`);
+    const reindexed = toUpdate.length - unchanged - skipped;
+    if (reindexed || removed) log.info(`Index updated: ${reindexed} documents (re)indexed, ${removed} removed`);
+    if (deferred) log.debug(`${deferred} document(s) deferred until AI processing finishes`);
     await this.embedPending(signal);
     this.lastSyncAt = Date.now();
     this.ctx.repos.kv.set('rag_last_sync', this.lastSyncAt);
@@ -460,8 +521,11 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
         return;
       }
       const items = pending.map((p, i) => ({ id: p.id, documentId: p.documentId, vector: vectors[i] }));
-      this.store.saveEmbeddings(items);
-      for (const it of items) this.vectors.add(it.id, it.documentId, it.vector);
+      // A manual OCR undo may evict passages while embedding is in flight.
+      const existing = this.store.chunksWithMeta(items.map((item) => item.id));
+      const valid = items.filter((item) => existing.has(item.id));
+      this.store.saveEmbeddings(valid);
+      for (const it of valid) this.vectors.add(it.id, it.documentId, it.vector);
       done += pending.length;
     }
     log.info(`Embedded ${done} passages in ${((Date.now() - started) / 1000).toFixed(1)} s`);
@@ -516,7 +580,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     //    a generic word) are ranked behind complete matches and contribute less.
     const match = buildFtsQuery(terms);
     if (match) {
-      const hits = this.store.ftsSearch(match, CANDIDATES * 2).filter((h) => !allowDocs || allowDocs.has(h.documentId)).slice(0, CANDIDATES);
+      const hits = this.store.ftsSearch(match, CANDIDATES, allowDocs);
       const toStem = (t: string) => (t.length >= 4 && !/^\d+$/.test(t) ? stem(t) : t);
       const qStems = queryTerms(question).map(toStem);
       const kStems = queryTerms(keywords.join(' ')).map(toStem).filter((k) => !qStems.includes(k));
@@ -689,7 +753,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   // ------------------------------------------------------------------ chat
 
   private systemPrompt(): string {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDay();
     return `You are Paperless-AI, an assistant answering questions about the user's personal document archive (Paperless-ngx). Today is ${today}.
 Rules:
 - Answer ONLY with information from the numbered document excerpts provided with the question. Do not invent facts.
@@ -799,6 +863,7 @@ Return JSON {"query": string, "keywords": string[]}:
 
     yield { type: 'status', message: 'Writing answer…' };
     let usage: Usage | undefined;
+    let truncated = false;
     let text = '';
     const started = Date.now();
     for await (const chunk of llm.stream([{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: user }], {
@@ -809,7 +874,8 @@ Return JSON {"query": string, "keywords": string[]}:
       if (chunk.type === 'delta') {
         text += chunk.text;
         yield { type: 'delta', text: chunk.text };
-      } else usage = chunk.usage;
+      } else if (chunk.type === 'usage') usage = chunk.usage;
+      else truncated = true;
     }
     const finalUsage = usage ?? {
       promptTokens: estimateTokens(system + user),
@@ -817,6 +883,6 @@ Return JSON {"query": string, "keywords": string[]}:
       totalTokens: estimateTokens(system + user) + estimateTokens(text),
     };
     this.ctx.recordUsage('rag', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started });
-    yield { type: 'done', usage: finalUsage, model: llm.model };
+    yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };
   }
 }

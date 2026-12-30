@@ -11,7 +11,7 @@ import type { UserRow } from './db/repos.js';
 export const SESSION_COOKIE = 'paperless_ai_session';
 const BCRYPT_ROUNDS = 12;
 
-export type Principal = { kind: 'user'; userId: number; username: string } | { kind: 'apiKey' };
+export type Principal = { kind: 'user'; userId: number; username: string; via?: 'cookie' | 'bearer' } | { kind: 'apiKey' };
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -76,13 +76,15 @@ export async function issueTwoFactorTicket(ctx: AppContext, user: { id: number; 
     .sign(ticketKey(ctx));
 }
 
-export async function verifyTwoFactorTicket(ctx: AppContext, ticket: string): Promise<UserRow | null> {
+export async function verifyTwoFactorTicket(ctx: AppContext, ticket: string): Promise<(UserRow & { ticketExpiresAt: number }) | null> {
   try {
     const { payload } = await jwtVerify(ticket, ticketKey(ctx), { algorithms: ['HS256'] });
     if (payload.typ !== '2fa') return null;
     const user = ctx.repos.users.byId(Number(payload.sub));
     // A changed password (or 2FA switched off) invalidates open tickets.
-    return user && user.token_version === payload.ver && user.totp_enabled_at ? user : null;
+    return user && user.token_version === payload.ver && user.totp_enabled_at && typeof payload.exp === 'number'
+      ? { ...user, ticketExpiresAt: payload.exp * 1000 }
+      : null;
   } catch {
     return null;
   }
@@ -110,15 +112,22 @@ export async function authenticate(ctx: AppContext, req: FastifyRequest): Promis
     const token = auth.slice(7).trim();
     if (apiKeyMatches(ctx, token)) return { kind: 'apiKey' };
     const p = await verifySession(ctx, token);
-    if (p) return p;
+    if (p?.kind === 'user') return { ...p, via: 'bearer' };
   }
   const cookie = req.cookies?.[SESSION_COOKIE];
-  if (cookie) return verifySession(ctx, cookie);
+  if (cookie) {
+    const p = await verifySession(ctx, cookie);
+    if (p?.kind === 'user') return { ...p, via: 'cookie' };
+  }
   return null;
 }
 
+/** Forwarded HTTPS only upgrades cookie security; it is not trusted for authentication or redirects. */
 export function isSecureRequest(req: FastifyRequest): boolean {
-  return req.protocol === 'https';
+  if (req.protocol === 'https') return true;
+  const forwarded = req.headers['x-forwarded-proto'];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim().toLowerCase();
+  return first === 'https';
 }
 
 export function setSessionCookie(reply: FastifyReply, req: FastifyRequest, token: string, hours: number): void {

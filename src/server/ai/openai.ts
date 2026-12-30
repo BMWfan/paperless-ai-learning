@@ -11,6 +11,7 @@
 import { HttpError, QUOTA_EXHAUSTED, request, trimSlash } from '../util/http.js';
 import { parseSse, ThinkFilter } from './stream.js';
 import {
+  addUsage,
   AiError,
   type ChatMessage,
   type CompletionOptions,
@@ -226,6 +227,7 @@ export class OpenAiCompatibleClient implements LlmClient {
   async complete(messages: ChatMessage[], opts: CompletionOptions = {}): Promise<CompletionResult> {
     const started = Date.now();
     const call: CallState = {};
+    let spent = emptyUsage();
     for (let attempt = 0; attempt < 5; attempt++) {
       const body = this.buildBody(messages, opts, false, call);
       try {
@@ -238,6 +240,7 @@ export class OpenAiCompatibleClient implements LlmClient {
           retryDelayMs: 2000,
           signal: opts.signal,
         });
+        spent = addUsage(spent, toUsage(res?.usage));
         const choice = res?.choices?.[0];
         const text = contentText(choice?.message?.content);
         if (!text && choice?.message?.refusal) throw new AiError(`Model refused: ${choice.message.refusal}`);
@@ -251,17 +254,26 @@ export class OpenAiCompatibleClient implements LlmClient {
         }
         return {
           text,
-          usage: toUsage(res?.usage),
+          usage: spent,
           model: res?.model ?? this.model,
           durationMs: Date.now() - started,
           truncated: choice?.finish_reason === 'length',
         };
       } catch (err) {
-        if (this.adapt(err, body, call)) continue;
-        throw wrapError(err);
+        // Adaptation itself may throw (e.g. a prompt exceeding the context window).
+        // Keep usage already reported by a previous paid attempt in that case as well.
+        let failure = err;
+        try {
+          if (this.adapt(err, body, call)) continue;
+        } catch (adapted) {
+          failure = adapted;
+        }
+        const wrapped = wrapError(failure);
+        if (wrapped instanceof AiError && spent.totalTokens) wrapped.info.usage = spent;
+        throw wrapped;
       }
     }
-    throw new AiError('Could not find a compatible request format for this AI endpoint');
+    throw new AiError('Could not find a compatible request format for this AI endpoint', false, { usage: spent });
   }
 
   async *stream(messages: ChatMessage[], opts: CompletionOptions = {}): AsyncGenerator<StreamChunk> {
@@ -320,6 +332,7 @@ export class OpenAiCompatibleClient implements LlmClient {
       this.caps.reasoning = true; // next requests get the reasoning budget
       throw outOfBudget(undefined);
     }
+    if (finish === 'length') yield { type: 'truncated' };
     if (usage) yield { type: 'usage', usage };
   }
 
@@ -478,6 +491,7 @@ export function wrapError(err: unknown): Error {
     return new AiError(`${err.message}${detail ? `: ${detail}` : ''}${hint}`, err.retryable && !quota, {
       status: err.status,
       rateLimited: err.status === 429 && !quota,
+      unavailable: err.unreachable && !quota,
       retryAfterMs: err.retryAfterMs,
     });
   }

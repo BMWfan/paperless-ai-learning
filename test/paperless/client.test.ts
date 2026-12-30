@@ -74,6 +74,20 @@ describe('PaperlessClient version negotiation', () => {
 });
 
 describe('PaperlessClient lists', () => {
+  it('cleans malformed select options without changing legacy positional IDs', async () => {
+    const { mock, client } = await setup(PAPERLESS_3);
+    mock.addCustomField('Boolean', 'boolean', { select_options: [null], default_currency: null }, 1);
+    mock.addCustomField('Object IDs', 'select', { select_options: [{ id: 'a1', label: 'Electricity' }, null, { id: 'x' }] }, 2);
+    mock.addCustomField('Legacy', 'select', { select_options: ['Electricity', 'Gas'] }, 3);
+    mock.addCustomField('Broken legacy', 'select', { select_options: ['Electricity', null, 'Gas'] }, 4);
+    mock.addCustomField('Money', 'monetary', { default_currency: 'EUR' }, 5);
+    const fields = new Map((await client.customFields()).map((f) => [f.name, f.extra_data]));
+    expect(fields.get('Boolean')).toEqual({ select_options: [], default_currency: null });
+    expect(fields.get('Object IDs')).toEqual({ select_options: [{ id: 'a1', label: 'Electricity' }] });
+    expect(fields.get('Legacy')).toEqual({ select_options: ['Electricity', 'Gas'] });
+    expect(fields.get('Broken legacy')).toEqual({ select_options: [] });
+    expect(fields.get('Money')).toEqual({ default_currency: 'EUR' });
+  });
   it('paginates by page number without relying on `all` (API v10)', async () => {
     const { mock, client } = await setup(PAPERLESS_3);
     for (let id = 1; id <= 7; id++) mock.addDocument({ id, title: `Doc ${id}` });

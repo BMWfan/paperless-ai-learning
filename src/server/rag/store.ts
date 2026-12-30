@@ -42,6 +42,11 @@ export function metaLine(d: Pick<RagDocumentMeta, 'title' | 'correspondent' | 'd
   return parts.join(' | ');
 }
 
+/** Structured change detection must not confuse metadata containing display separators. */
+export function metadataKey(d: Pick<RagDocumentMeta, 'title' | 'correspondent' | 'documentType' | 'tags' | 'created'>): string {
+  return JSON.stringify([d.title, d.correspondent, d.documentType, d.tags, d.created]);
+}
+
 export class RagStore {
   /** Results of aggregate queries, dropped on every change (status is polled frequently). */
   private readonly cache = new Map<string, unknown>();
@@ -54,7 +59,7 @@ export class RagStore {
   }
 
   /** id → modified/hash/meta of all indexed documents (for change detection). */
-  indexedDocuments(): Map<number, { modified: string | null; meta: string; contentHash: string }> {
+  indexedDocuments(): Map<number, { modified: string | null; meta: string; metadataKey: string; contentHash: string }> {
     const rows = this.db
       .prepare('SELECT id, modified, content_hash, title, correspondent, document_type, tags, created FROM rag_documents')
       .all() as { id: number; modified: string | null; content_hash: string; title: string; correspondent: string | null; document_type: string | null; tags: string; created: string | null }[];
@@ -65,6 +70,7 @@ export class RagStore {
           modified: r.modified,
           contentHash: r.content_hash,
           meta: metaLine({ title: r.title, correspondent: r.correspondent, documentType: r.document_type, tags: splitTags(r.tags), created: r.created }),
+          metadataKey: metadataKey({ title: r.title, correspondent: r.correspondent, documentType: r.document_type, tags: splitTags(r.tags), created: r.created }),
         },
       ]),
     );
@@ -92,6 +98,12 @@ export class RagStore {
       });
       return ids;
     })();
+  }
+
+  /** Record a modification without discarding identical index passages or embeddings. */
+  touchDocument(documentId: number, modified: string | null): void {
+    this.cache.clear();
+    this.db.prepare('UPDATE rag_documents SET modified = ? WHERE id = ?').run(modified, documentId);
   }
 
   private deleteDocumentRows(documentId: number): number[] {
@@ -167,15 +179,17 @@ export class RagStore {
   }
 
   /** BM25 keyword search. Lower bm25 = better; returned score is negated (higher = better). */
-  ftsSearch(match: string, limit: number): { id: number; documentId: number; score: number }[] {
+  ftsSearch(match: string, limit: number, docs?: ReadonlySet<number> | null): { id: number; documentId: number; score: number }[] {
+    if (docs && !docs.size) return [];
     try {
+      const scoped = docs ? 'AND c.document_id IN (SELECT value FROM json_each(?))' : '';
       return this.db
         .prepare(
           `SELECT f.rowid AS id, c.document_id AS documentId, -bm25(rag_fts, 2.0, 1.0) AS score
-           FROM rag_fts f JOIN rag_chunks c ON c.id = f.rowid
-           WHERE rag_fts MATCH ? ORDER BY bm25(rag_fts, 2.0, 1.0) LIMIT ?`,
+           FROM rag_fts f CROSS JOIN rag_chunks c ON c.id = f.rowid
+           WHERE rag_fts MATCH ? ${scoped} ORDER BY bm25(rag_fts, 2.0, 1.0) LIMIT ?`,
         )
-        .all(match, limit) as { id: number; documentId: number; score: number }[];
+        .all(match, ...(docs ? [JSON.stringify([...docs])] : []), limit) as { id: number; documentId: number; score: number }[];
     } catch {
       return [];
     }
@@ -254,7 +268,7 @@ export class RagStore {
     }
     if (!where.length) return [];
     return this.db
-      .prepare(`SELECT id, created FROM rag_documents WHERE ${where.join(' AND ')} ORDER BY created DESC LIMIT 500`)
+      .prepare(`SELECT id, created FROM rag_documents WHERE ${where.join(' AND ')} ORDER BY created DESC`)
       .all(...params) as { id: number; created: string | null }[];
   }
 

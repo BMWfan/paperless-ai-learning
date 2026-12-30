@@ -29,6 +29,19 @@ async function collect(gen: AsyncGenerator<StreamChunk>) {
 }
 
 describe('AnthropicClient.complete', () => {
+  it('retains usage if paid thinking is followed by exhausted request adaptation', async () => {
+    let count = 0;
+    llm.reply(() => {
+      count++;
+      return count === 1
+        ? { content: '', thinking: 'hmm', finishReason: 'max_tokens', usage: { prompt_tokens: 100, completion_tokens: 50 } }
+        : { status: 400, error: { type: 'error', error: { type: 'invalid_request_error', message: `max_tokens: 10000 > ${9000 - count * 100}, which is the maximum allowed number of output tokens` } } };
+    });
+    const error = (await client('claude-new-model').complete(messages, { maxTokens: 300 }).catch((e: unknown) => e)) as AiError;
+    expect(error.message).toContain('Could not find a request format');
+    expect(error.info.usage).toEqual({ promptTokens: 100, completionTokens: 50, totalTokens: 150 });
+    expect(bodies()).toHaveLength(5);
+  });
   it('sends the system prompt (cached), the schema and returns text and usage', async () => {
     llm.reply({ content: '{"title":"Invoice"}', usage: { prompt_tokens: 40, completion_tokens: 8 } });
     const res = await client().complete(messages, { temperature: 0.2, maxTokens: 500, jsonSchema: schema });

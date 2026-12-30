@@ -81,13 +81,16 @@ export const ragRoutes =
       async (req) => {
         requireEnabled();
         let answer = '';
+        let truncated = false;
         let sources: RagSource[] = [];
         for await (const e of rag.chat(req.body.question, [])) {
           if (e.type === 'delta') answer += e.text;
           else if (e.type === 'sources') sources = e.sources;
+          else if (e.type === 'done') truncated = e.truncated === true;
         }
         return {
           answer,
+          ...(truncated ? { truncated } : {}),
           sources: sources.map((s) => ({ title: s.title, snippet: s.snippet, correspondent: s.correspondent, date: s.created, doc_id: s.documentId })),
         };
       },

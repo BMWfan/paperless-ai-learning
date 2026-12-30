@@ -54,15 +54,19 @@ ENTRYPOINT []
 
 FROM runtime-${VARIANT}
 ARG VARIANT
+# Empty for development builds; guarded publication passes the exact verified release tag.
+ARG PAPERLESS_AI_RELEASE_VERSION=""
 LABEL org.opencontainers.image.title="Paperless-AI" \
       org.opencontainers.image.description="AI-powered document classification, tagging, OCR and RAG chat for Paperless-ngx" \
-      org.opencontainers.image.source="https://github.com/clusterzx/paperless-ai" \
+      org.opencontainers.image.source="https://github.com/BMWfan/paperless-ai-learning" \
+      org.opencontainers.image.version="${PAPERLESS_AI_RELEASE_VERSION}" \
       org.opencontainers.image.licenses="MIT"
 
 ENV NODE_ENV=production \
     PAPERLESS_AI_PORT=3000 \
     PAPERLESS_AI_DATA_DIR=/app/data \
     PAPERLESS_AI_IMAGE_VARIANT=${VARIANT} \
+    PAPERLESS_AI_RELEASE_VERSION=${PAPERLESS_AI_RELEASE_VERSION} \
     HF_HUB_DISABLE_TELEMETRY=1 \
     ORT_DISABLE_TELEMETRY=1
 

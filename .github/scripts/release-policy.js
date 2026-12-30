@@ -1,5 +1,6 @@
 'use strict';
 const ENVIRONMENT = 'ghcr-release';
+const VERSION_TAG = /^v?\d{1,8}\.\d{1,8}\.\d{1,8}(?:(?:-(?:alpha|beta|rc)\.\d{1,8})|(?:-learning-v\d{1,8}\.\d{1,8}(?:-rc\.\d{1,8})?))?$/; // Keep aligned with src/server/util/release.ts.
 const WORKFLOW = '.github/workflows/learning-e2e.yml';
 function requireCondition(condition, message) {
   if (!condition) throw new Error(message);
@@ -8,7 +9,7 @@ function validate(input, evidence) {
   requireCondition(input.enabled === 'true', 'Publishing is disabled until separately configured.');
   requireCondition(input.event === 'workflow_dispatch' && input.ref === 'refs/heads/main', 'Dispatch only from main.');
   requireCondition(/^[0-9a-f]{40}$/.test(input.sha || ''), 'A full lowercase commit SHA is required.');
-  requireCondition(/^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(input.tag || ''), 'An existing version tag is required.');
+  requireCondition(VERSION_TAG.test(input.tag || ''), 'An existing version tag is required.');
   requireCondition(typeof input.latest === 'boolean', 'latest must be an explicit boolean.');
   requireCondition(evidence.tagSha === input.sha && evidence.onMain === true, 'Tag must resolve to the selected commit on main.');
   const env = evidence.environment;
@@ -32,7 +33,7 @@ async function preflight({github, context, core}) {
   // Reject malformed/disabled requests before any protected API lookup.
   requireCondition(input.enabled === 'true', 'Publishing is disabled until separately configured.');
   requireCondition(input.event === 'workflow_dispatch' && input.ref === 'refs/heads/main', 'Dispatch only from main.');
-  requireCondition(/^[0-9a-f]{40}$/.test(input.sha || '') && /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$/.test(input.tag || ''), 'Invalid commit or version tag.');
+  requireCondition(/^[0-9a-f]{40}$/.test(input.sha || '') && VERSION_TAG.test(input.tag || ''), 'Invalid commit or version tag.');
   const repo = context.repo;
   let object = (await github.rest.git.getRef({...repo, ref:`tags/${input.tag}`})).data.object;
   for (let depth=0; object.type === 'tag' && depth<8; depth++) object = (await github.rest.git.getTag({...repo,tag_sha:object.sha})).data.object;

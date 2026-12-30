@@ -20,6 +20,8 @@ import { deepMerge } from '../config/store.js';
 import { DEFAULT_SYSTEM_PROMPT } from '../config/defaults.js';
 import { localEmbeddingsAvailable } from '../rag/localEmbedder.js';
 import { request } from '../util/http.js';
+import { createUpdateChecker } from '../util/release.js';
+export { compareVersions } from '../util/release.js';
 import { logBuffer, logger, type LogEntry } from '../logger.js';
 import { storedPaperlessToken, testAiConnection, testPaperlessConnection, withoutMaskedSecrets } from './connectionTests.js';
 
@@ -270,22 +272,15 @@ export const systemRoutes =
 
     app.get('/api/usage', { config: { auth: 'session' } }, async () => ctx.repos.usage.stats());
 
-    // Update check against the GitHub releases (cached, failures are silent).
-    let latest: { at: number; version: string | null; url: string | null } | null = null;
-    app.get('/api/update-check', { schema: { hide: true } }, async () => {
-      if (!latest || Date.now() - latest.at > 6 * 3600_000) {
-        try {
-          const res = await request<{ tag_name?: string; html_url?: string }>('https://api.github.com/repos/clusterzx/paperless-ai/releases/latest', {
-            headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'paperless-ai' },
-            timeoutMs: 8000,
-          });
-          latest = { at: Date.now(), version: res?.tag_name?.replace(/^v/, '') ?? null, url: res?.html_url ?? null };
-        } catch {
-          latest = { at: Date.now(), version: null, url: null };
-        }
-      }
-      return { current: ctx.version, latest: latest.version, url: latest.url, updateAvailable: Boolean(latest.version && compareVersions(latest.version, ctx.version) > 0) };
-    });
+    // Only the fork's published releases; cache failures without falling back to upstream.
+    const checkUpdates = createUpdateChecker(ctx.version, (url) =>
+      request<unknown>(url, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'paperless-ai-learning' },
+        timeoutMs: 8000,
+        retries: 0,
+      }),
+    );
+    app.get('/api/update-check', { schema: { hide: true } }, checkUpdates);
 
     const debugResources = ['documents', 'tags', 'correspondents', 'document_types', 'custom_fields', 'ui_settings', 'statistics'] as const;
     app.get(
@@ -298,14 +293,3 @@ export const systemRoutes =
       },
     );
   };
-
-/** Compare dotted version strings numerically (1.10.0 > 1.9.3). */
-export function compareVersions(a: string, b: string): number {
-  const pa = a.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const pb = b.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return Math.sign(d);
-  }
-  return 0;
-}

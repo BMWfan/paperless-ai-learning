@@ -13,6 +13,12 @@ test('exact tested version may be proposed without defaulting to latest',()=>{
   const {input,evidence}=fixture();assert.deepEqual(validate(input,evidence),{sha:input.sha,tag:input.tag,latest:false});
   input.latest=true;assert.equal(validate(input,evidence).latest,true);
 });
+test('Learning and numbered RC tags use the same published version grammar',()=>{
+  const {input,evidence}=fixture();
+  for(const tag of ['v4.4.0-learning-v2.8','v4.4.0-learning-v2.8-rc.1','v4.4.0-beta.2']) {
+    input.tag=tag;assert.equal(validate(input,evidence).tag,tag);
+  }
+});
 for(const event of ['pull_request','push','schedule','release']) test(`${event} cannot publish`,()=>{
   const {input,evidence}=fixture();input.event=event;assert.throws(()=>validate(input,evidence),/Dispatch/);
 });
@@ -21,6 +27,7 @@ for(const [name,mutate] of [
   ['non-main dispatch',({input})=>{input.ref='refs/heads/feature';}],
   ['short SHA',({input})=>{input.sha='abc123';}],
   ['injection in tag',({input})=>{input.tag='v1.2.3;echo nope';}],
+  ['unsupported tag grammar',({input})=>{input.tag='v1.2.3-beta';}],
   ['implicit latest',({input})=>{delete input.latest;}],
   ['tag moved',({evidence})=>{evidence.tagSha='b'.repeat(40);}],
   ['unmerged commit',({evidence})=>{evidence.onMain=false;}],

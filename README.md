@@ -49,7 +49,9 @@ Works with **Paperless-ngx 2.x and 3.x**, OpenAI, Anthropic (Claude), **Ollama (
 | **History with undo** | **Settings** |
 | ![History](docs/screenshots/history.png) | ![Settings](docs/screenshots/settings.png) |
 
-Release notes: [GitHub Releases](https://github.com/clusterzx/paperless-ai/releases).
+Release notes and update checks for this fork: [Paperless-AI Learning releases](https://github.com/BMWfan/paperless-ai-learning/releases).
+
+The app checks only this fork's published releases at most every six hours. Builds with a stable version use stable releases; explicitly tagged preview builds also consider published Learning release candidates. Historical non-RC Learning tags use the published fork release's prerelease flag to choose the channel, defaulting to stable if it cannot be verified. It never downloads or installs an update. The guarded GHCR publication embeds the exact verified release tag in `PAPERLESS_AI_RELEASE_VERSION` and the OCI image version label. Local/development builds without a supplied release version retain the source version; for older images without metadata set `PAPERLESS_AI_RELEASE_VERSION` to the exact installed release tag only when that identity is known (for example `v4.4.0-learning-v2.6`). Do not change the setting to simulate a newer installation. No database migration is needed. A revert of the update-check change restores the prior behavior.
 
 ## 🐳 Installation
 
@@ -163,6 +165,7 @@ Environment variables **override** stored settings (the UI shows them as locked)
 | `ACTIVATE_CALENDAR` | find appointments, due dates and deadlines for the calendar (default off) |
 | `OCR_ENABLED`, `OCR_MODE` (`manual`, `missing`, `poor`, `always`), `OCR_WRITE_BACK` | OCR on/off, when it runs automatically, replace the text in Paperless (default on) |
 | `OCR_LANGUAGE` (`latin`, `en`, `multi`, `cyrillic`, `eslav`, `greek`, `arabic`, `devanagari`, `korean`, `thai`, `tamil`, `telugu`), `OCR_QUALITY` (`fast`, `balanced`, `accurate`) | OCR model |
+| `OCR_MODEL_VERSION` (`v5`, `v6`), `OCR_MODEL_SIZE` (`tiny`, `small`, `medium`) | Optional PP-OCRv6; v5 stays the default. V6 uses pinned models for Latin/Chinese/Japanese; unsupported language/size combinations fall back to v5. |
 | `OCR_DEVICE` (`auto`, `cpu`, `cuda`), `OCR_THREADS`, `OCR_MAX_PAGES` | OCR hardware and limits (`0` threads = automatic, `0` pages = all) |
 | `OCR_RELEASE` (`auto`, `document`, `idle`) | When the OCR models are unloaded and their memory is freed: `auto` = on the GPU after each document (before the AI analysis), on the CPU after 10 idle minutes |
 | `API_KEY`, `JWT_SECRET` | secrets (generated automatically when unset; use at least 32 random characters for `JWT_SECRET`) |

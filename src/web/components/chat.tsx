@@ -16,6 +16,7 @@ export interface ChatMessage {
   streaming?: boolean;
   model?: string;
   tokens?: number;
+  truncated?: boolean;
 }
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -56,7 +57,7 @@ export function useChatStream(endpoint: string | null, initial: ChatMessage[] = 
             else if (e.type === 'sources') update((m) => ({ ...m, sources: e.sources }));
             else if (e.type === 'status') update((m) => ({ ...m, status: e.message }));
             else if (e.type === 'error') update((m) => ({ ...m, error: e.message, status: null }));
-            else if (e.type === 'done') update((m) => ({ ...m, model: e.model, tokens: e.usage?.totalTokens, status: null }));
+            else if (e.type === 'done') update((m) => ({ ...m, model: e.model, tokens: e.usage?.totalTokens, truncated: e.truncated, status: null }));
           },
           c.signal,
         );
@@ -238,6 +239,9 @@ export function MessageView({
         <Alert tone="danger" className="mt-3">
           {message.error}
         </Alert>
+      )}
+      {message.truncated && (
+        <Alert tone="warn" className="mt-3">The answer reached the output limit and may be incomplete. Ask a follow-up question for the missing part.</Alert>
       )}
       {!message.streaming && message.content && (
         <div className="mt-3 flex items-center gap-2">

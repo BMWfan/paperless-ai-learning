@@ -144,6 +144,16 @@ describe('RagStore', () => {
     expect(store.distinctValues('document_type').sort()).toEqual(['Contract', 'Invoice']);
   });
 
+  it('applies document filters before limiting full-text matches, including older documents', () => {
+    for (let i = 1; i <= 600; i++) store.upsertDocument(meta(i, { documentType: 'Invoice', created: '2024-05-01' }), ['gutter cleaning gutter cleaning']);
+    store.upsertDocument(meta(900, { documentType: 'Invoice', created: '2019-05-01' }), ['a long text about the house, the garden and at the end the cleaning of the gutter']);
+    expect(store.documentsWhere({ documentTypes: ['Invoice'] })).toHaveLength(601);
+    const match = buildFtsQuery(['gutter', 'cleaning'])!;
+    expect(store.ftsSearch(match, 80).map((h) => h.documentId)).not.toContain(900);
+    expect(store.ftsSearch(match, 80, new Set([900])).map((h) => h.documentId)).toEqual([900]);
+    expect(store.ftsSearch(match, 80, new Set())).toEqual([]);
+  });
+
   it('matches a year in the title (documents about a year issued later)', () => {
     store.upsertDocument(meta(1, { title: 'Lohnsteuerbescheinigung 2023', created: '2024-02-10' }), ['a']);
     store.upsertDocument(meta(2, { title: 'Rechnung', created: '2023-06-01' }), ['b']);

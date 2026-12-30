@@ -9,7 +9,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { QUOTA_EXHAUSTED } from '../util/http.js';
-import { AiError, type ChatMessage, type CompletionOptions, type CompletionResult, type LlmClient, type StreamChunk, type Usage } from './types.js';
+import { addUsage, AiError, emptyUsage, type ChatMessage, type CompletionOptions, type CompletionResult, type LlmClient, type StreamChunk, type Usage } from './types.js';
 
 export const ANTHROPIC_BASE = 'https://api.anthropic.com';
 
@@ -130,6 +130,7 @@ export class AnthropicClient implements LlmClient {
 
   async complete(messages: ChatMessage[], opts: CompletionOptions = {}): Promise<CompletionResult> {
     const started = Date.now();
+    let spent = emptyUsage();
     for (let attempt = 0; attempt < 5; attempt++) {
       const params = this.params(messages, opts);
       let message: Anthropic.Message;
@@ -138,11 +139,18 @@ export class AnthropicClient implements LlmClient {
         message = await this.client.messages.stream(params, this.requestOptions(opts)).finalMessage();
       } catch (err) {
         if (this.adapt(err, params)) continue;
-        throw wrapAnthropicError(err);
+        const wrapped = wrapAnthropicError(err);
+        if (wrapped instanceof AiError && spent.totalTokens) wrapped.info.usage = spent;
+        throw wrapped;
       }
+      spent = addUsage(spent, toUsage(message.usage));
       const text = message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-      if (message.stop_reason === 'refusal') throw new AiError(`Model refused${text ? `: ${text}` : ' the request'}`);
-      if (message.stop_reason === 'model_context_window_exceeded' && !text.trim()) throw contextExceeded();
+      if (message.stop_reason === 'refusal') throw new AiError(`Model refused${text ? `: ${text}` : ' the request'}`, false, { usage: spent });
+      if (message.stop_reason === 'model_context_window_exceeded' && !text.trim()) {
+        const err = contextExceeded();
+        err.info.usage = spent;
+        throw err;
+      }
       if (!text.trim() && message.stop_reason === 'max_tokens') {
         // Thinking used up max_tokens before the answer started: retry once with room for it.
         if (!this.caps.thinks) {
@@ -151,17 +159,19 @@ export class AnthropicClient implements LlmClient {
         }
         throw new AiError(
           `The model used its whole output budget (${params.max_tokens} tokens) before answering – usually for thinking. Increase "Answer tokens" in Settings → AI provider → Advanced.`,
+          false,
+          { usage: spent },
         );
       }
       return {
         text,
-        usage: toUsage(message.usage),
+        usage: spent,
         model: message.model ?? this.model,
         durationMs: Date.now() - started,
         truncated: message.stop_reason === 'max_tokens' || message.stop_reason === 'model_context_window_exceeded',
       };
     }
-    throw new AiError('Could not find a request format the Anthropic API accepts for this model');
+    throw new AiError('Could not find a request format the Anthropic API accepts for this model', false, { usage: spent });
   }
 
   async *stream(messages: ChatMessage[], opts: CompletionOptions = {}): AsyncGenerator<StreamChunk> {
@@ -185,6 +195,7 @@ export class AnthropicClient implements LlmClient {
             throw new AiError('The model used its whole output budget before answering – usually for thinking. Please try again.');
           }
         }
+        if (message.stop_reason === 'max_tokens' || message.stop_reason === 'model_context_window_exceeded') yield { type: 'truncated' };
         yield { type: 'usage', usage: toUsage(message.usage) };
         return;
       } catch (err) {
@@ -253,7 +264,7 @@ export function wrapAnthropicError(err: unknown): Error {
   if (err instanceof Anthropic.APIUserAbortError) return err;
   if (err instanceof Anthropic.APIConnectionTimeoutError) return new AiError(`Anthropic API: ${err.message}`, true);
   if (err instanceof Anthropic.APIConnectionError) {
-    return new AiError(`Anthropic API not reachable: ${err.message}${err.cause instanceof Error ? ` (${err.cause.message})` : ''}`, true);
+    return new AiError(`Anthropic API not reachable: ${err.message}${err.cause instanceof Error ? ` (${err.cause.message})` : ''}`, true, { status: 0, unavailable: true });
   }
   if (err instanceof Anthropic.APIError) {
     const status = err.status ?? 0;
@@ -274,6 +285,7 @@ export function wrapAnthropicError(err: unknown): Error {
     return new AiError(`Anthropic API: HTTP ${status}: ${message}${hint}`, rateLimited || status >= 500, {
       status,
       rateLimited,
+      unavailable: [502, 503, 504].includes(status) && !quota,
       retryAfterMs: retryAfterMs(err.headers),
     });
   }

@@ -1,4 +1,5 @@
 import type { MatchedPromptRule } from './promptRules.js';
+import type { OcrModelChoice } from './ocr.js';
 
 /**
  * Types shared between the server and the web UI (API contract).
@@ -156,8 +157,9 @@ export interface ProcessingStatus {
   lastScanAt: number | null;
   nextScanAt: number | null;
   lastError: string | null;
-  /** The AI provider rate-limited processing; it continues automatically at this time. */
+  /** A temporary service pause; processing continues automatically at this time (legacy property name). */
   rateLimitedUntil: number | null;
+  pauseReason?: 'rate_limit' | 'ai_unavailable' | 'archive_unavailable' | null;
   lastProcessed: { documentId: number; title: string | null; processedAt: number } | null;
   processedToday: number;
   counts: { processed: number; failed: number; skipped: number };
@@ -223,7 +225,7 @@ export type ChatStreamEvent =
   | { type: 'sources'; sources: RagSource[] }
   | { type: 'status'; message: string }
   | { type: 'delta'; text: string }
-  | { type: 'done'; usage?: { promptTokens: number; completionTokens: number; totalTokens: number }; model?: string }
+  | { type: 'done'; usage?: { promptTokens: number; completionTokens: number; totalTokens: number }; model?: string; truncated?: boolean }
   | { type: 'error'; message: string };
 
 export interface SessionInfo {
@@ -430,6 +432,8 @@ export interface OcrStatus {
   writeBack: boolean;
   /** Execution provider of the loaded models (cpu, cuda, dml) – null while not loaded. */
   provider: string | null;
+  /** The OCR models used with the settings (PP-OCRv6 falls back to v5 for languages it cannot read). */
+  model: OcrModelChoice;
   analysis: { running: boolean; done: number; total: number; lastAt: number | null; error: string | null };
   queue: number;
   active: { documentId: number; title: string | null; page: number; pages: number } | null;

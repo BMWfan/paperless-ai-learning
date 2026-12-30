@@ -30,6 +30,25 @@ async function collect(gen: AsyncGenerator<StreamChunk>): Promise<{ text: string
 const chatBodies = () => llm.chatRequests().map((r) => r.body as Record<string, unknown>);
 
 describe('OpenAiCompatibleClient.complete', () => {
+  it('counts hidden reasoning attempts on successful and exhausted completions', async () => {
+    llm.reply({ content: '', finishReason: 'length', usage: { prompt_tokens: 100, completion_tokens: 50 } });
+    const error = (await client('thinks-a-lot').complete(messages, { maxTokens: 50 }).catch((e: unknown) => e)) as AiError;
+    expect(error.info.usage).toEqual({ promptTokens: 200, completionTokens: 100, totalTokens: 300 });
+    let count = 0;
+    llm.reply(() => ({ content: ++count === 1 ? '' : 'ok', finishReason: count === 1 ? 'length' : 'stop', usage: { prompt_tokens: 100, completion_tokens: 50 } }));
+    const answer = await client('thinks-once').complete(messages, { maxTokens: 50 });
+    expect(answer).toMatchObject({ text: 'ok', usage: { totalTokens: 300 }, truncated: false });
+  });
+  it('keeps already billed usage when adaptation throws a context error', async () => {
+    let count = 0;
+    llm.reply(() => ++count === 1
+      ? { content: '', finishReason: 'length', usage: { prompt_tokens: 100, completion_tokens: 50 } }
+      : { status: 400, error: { error: { message: "This model's maximum context length is 8192 tokens. However, you requested 131000 tokens (130000 in the messages, 1000 in the completion). Please reduce the length of the messages or completion." } } });
+    const error = (await client('mistral').complete(messages, { maxTokens: 50 }).catch((e: unknown) => e)) as AiError;
+    expect(error.message).toContain('context window');
+    expect(error.info.usage).toEqual({ promptTokens: 100, completionTokens: 50, totalTokens: 150 });
+    expect(llm.chatRequests()).toHaveLength(2);
+  });
   it('sends a chat completion request and returns text and usage', async () => {
     llm.reply({ content: '{"title":"Hi"}', usage: { prompt_tokens: 12, completion_tokens: 5 } });
     const res = await client().complete(messages, { temperature: 0.3, maxTokens: 500, jsonSchema: schema });
@@ -290,6 +309,12 @@ describe('OpenAiCompatibleClient.complete', () => {
 });
 
 describe('OpenAiCompatibleClient.stream', () => {
+  it('marks a partial answer cut off by the output limit', async () => {
+    llm.reply({ content: 'Half an answer', finishReason: 'length', usage: { prompt_tokens: 7, completion_tokens: 4 } });
+    const result = await collect(client().stream(messages));
+    expect(result.text).toBe('Half an answer');
+    expect(result.chunks.slice(-2).map((chunk) => chunk.type)).toEqual(['truncated', 'usage']);
+  });
   it('yields deltas and usage', async () => {
     llm.reply({ content: 'Hello streaming world', chunkSize: 3, usage: { prompt_tokens: 7, completion_tokens: 4 } });
     const { text, chunks } = await collect(client().stream(messages, { temperature: 0.1, maxTokens: 50 }));

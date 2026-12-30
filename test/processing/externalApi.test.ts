@@ -30,10 +30,22 @@ describe('runTransform', () => {
     process.env.PAI_TEST_SECRET = 'secret';
     try {
       await expect(runTransform('throw new Error("boom")', data)).rejects.toThrow('Transform failed: boom');
-      expect(await runTransform('return data.constructor.constructor("return process.env.PAI_TEST_SECRET")()', data)).toBeUndefined();
+      // The transform must not be able to access the host's process or capabilities via a constructor.
+      await expect(runTransform('return data.constructor.constructor("return process.env.PAI_TEST_SECRET")()', data)).rejects.toThrow(/process/);
+      expect(await runTransform('return [typeof process, typeof require, typeof fetch, typeof globalThis.Buffer]', data)).toEqual(['undefined', 'undefined', 'undefined', 'undefined']);
       await expect(runTransform('return new Promise(() => {})', data)).rejects.toThrow(/did not return a result/);
     } finally {
       delete process.env.PAI_TEST_SECRET;
     }
+  });
+});
+
+
+describe('runTransform limits', () => {
+  it('limits memory without rejecting reasonable JSON input', async () => {
+    await expect(runTransform('const a = []; for (;;) a.push("x".repeat(1000));', {}, 5000)).rejects.toThrow(/memory|did not finish/i);
+    const big = { items: Array.from({ length: 20_000 }, (_, i) => ({ name: `Customer ${i}`, id: i })) };
+    expect(await runTransform('return data.items.filter((i) => i.id % 1000 === 0).map((i) => i.name)', big)).toHaveLength(20);
+    expect(await runTransform('return data.length', 'plain text answer')).toBe(17);
   });
 });

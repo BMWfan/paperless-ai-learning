@@ -244,7 +244,11 @@ function LiveStatus({ status, onChange }: { status: ProcessingStatus; onChange: 
       </dl>
       {status.rateLimitedUntil !== null && (
         <Alert tone="warn" className="mt-4">
-          The AI provider is rate-limiting requests. Processing continues automatically at{' '}
+          {status.pauseReason === 'ai_unavailable'
+            ? 'The AI provider is temporarily unavailable.'
+            : status.pauseReason === 'archive_unavailable'
+              ? 'Paperless-ngx is temporarily unavailable.'
+              : 'The AI provider is rate-limiting requests.'} Processing continues automatically at{' '}
           {new Date(status.rateLimitedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} – no attempts are lost.
         </Alert>
       )}

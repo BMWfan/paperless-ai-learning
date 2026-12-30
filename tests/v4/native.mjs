@@ -14,7 +14,7 @@ async function request(base, path, headers, body, method = body === undefined ? 
   assert.equal(response.status, expected, `${method} ${path}: unexpected HTTP status`);
   return response.json();
 }
-const ai = (path, body, headers = aiHeaders, status = 200) => request(fixture.aiUrl, path, headers, body, undefined, status);
+const ai = (path, body, headers = aiHeaders, status = 200) => request(fixture.aiUrl, path, { 'X-Requested-With': 'Paperless-AI', ...headers }, body, undefined, status);
 const pl = (path, body, method, status = 200) => request(fixture.paperlessUrl + '/api', path, plHeaders, body, method, status);
 const pause = () => new Promise(resolve => setTimeout(resolve, 1000));
 async function waitFor(operation, description, limit = 180) {
@@ -139,7 +139,7 @@ assert.ok(pending); assert.equal(pending.source, 'unknown');
 const login = await fetch(fixture.aiUrl + '/api/auth/login', { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'fixture-user', password: 'isolated-v4-password' }), signal: AbortSignal.timeout(20000) });
 assert.equal(login.status, 200);
 const cookie = login.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie);
-const session = { Cookie: cookie, Origin: fixture.aiUrl };
+const session = { Cookie: cookie, Origin: fixture.aiUrl, 'X-Requested-With': 'Paperless-AI' };
 await ai(`/api/learning/events/${pending.id}/review`, { decision: 'confirmed' }, session);
 assert.ok((await ai('/api/learning/examples')).examples.some(row => row.document_id === document.id));
 const callsBefore = (await stats()).calls;

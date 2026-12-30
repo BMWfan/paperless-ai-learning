@@ -3,7 +3,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { Services } from '../http/app.js';
 import { HttpProblem } from '../http/helpers.js';
-import { isSecureRequest, issueSession, setSessionCookie } from '../auth.js';
+import { isSecureRequest, issueSession, SESSION_COOKIE, setSessionCookie, verifySession } from '../auth.js';
 import { SECRET_MASK } from '../config/schema.js';
 import { logger } from '../logger.js';
 import { describeOidcError, discover, OIDC_ID_TOKEN_COOKIE, OidcLoginError, oidcService, oidcUsable, passwordLoginAllowed, safeNext } from '../oidc.js';
@@ -33,8 +33,10 @@ export const oidcRoutes =
         if (!oidcUsable(ctx.cfg)) return fail(reply, 'Single sign-on is not set up', linking);
         let linkUserId: number | undefined;
         if (linking) {
-          if (req.principal?.kind !== 'user') return reply.redirect('/login');
-          linkUserId = req.principal.userId;
+          const session = req.cookies[SESSION_COOKIE];
+          const browser = session ? await verifySession(ctx, session) : null;
+          if (browser?.kind !== 'user') return reply.redirect('/login');
+          linkUserId = browser.userId;
         }
         try {
           const url = await oidc.start(req, reply, { next: safeNext(req.query.next), linkUserId });
@@ -59,9 +61,16 @@ export const oidcRoutes =
         const owner = users.byOidc(identity.issuer, identity.subject);
 
         if (flow.linkUserId !== undefined) {
+          // A copied flow cookie or a Bearer token alone must not link another browser's account.
+          const session = req.cookies[SESSION_COOKIE];
+          const browser = session ? await verifySession(ctx, session) : null;
+          if (browser?.kind !== 'user' || browser.userId !== flow.linkUserId) {
+            throw new OidcLoginError('Sign in to Paperless-AI in this browser first, then link single sign-on in Settings → Account');
+          }
           const user = users.byId(flow.linkUserId);
           if (!user) throw new OidcLoginError('The account to link no longer exists');
           if (owner && owner.id !== user.id) throw new OidcLoginError(`This sign-in is already linked to the account "${owner.username}"`);
+          if (user.oidc_subject && !owner) throw new OidcLoginError('This account is linked with another sign-in – remove that link first');
           users.setOidc(user.id, identity);
           log.info(`Account "${user.username}" linked with single sign-on`);
           return reply.redirect('/settings?tab=account&sso=linked');

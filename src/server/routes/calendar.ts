@@ -122,7 +122,8 @@ export const calendarRoutes =
         const given = req.params.file.replace(/\.ics$/, '');
         const expected = ctx.repos.kv.get<string>(FEED_TOKEN_KEY);
         if (!expected || !sameSecret(given, expected)) return reply.code(404).send({ error: 'Not found' });
-        const from = new Date(Date.now() - FEED_PAST_DAYS * 86_400_000).toISOString().slice(0, 10);
+        const today = new Date();
+        const from = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() - FEED_PAST_DAYS)).toISOString().slice(0, 10);
         const ics = buildIcs(
           repo.list({ from, sourceUrl: ctx.cfg.paperless.url }).map((r) => ({
             id: r.id,

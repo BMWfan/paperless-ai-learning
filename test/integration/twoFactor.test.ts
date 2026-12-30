@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { SESSION_COOKIE } from '../../src/server/auth.js';
 import { hashRecoveryCode, newTotpSecret, timeStep, totpCode } from '../../src/server/totp.js';
-import { resetTwoFactorFromEnv } from '../../src/server/twoFactor.js';
+import { checkSecondFactor, resetTwoFactorFromEnv } from '../../src/server/twoFactor.js';
 import type { TwoFactorSetup } from '../../src/shared/api.js';
 import { createHarness, type Harness } from '../helpers/appHarness.js';
 
@@ -91,6 +91,52 @@ describe('two-factor authentication', () => {
     expect((await send('POST', '/api/auth/login', { username: USER, password: PASSWORD })).json()).toMatchObject({ ok: true });
     // tickets issued before are void
     expect((await send('POST', '/api/auth/login/2fa', { ticket, code: fresh[1] })).json().code).toBe('ticket_expired');
+  });
+
+  it('locks the account after five wrong codes across different addresses and retains the counter in the DB', async () => {
+    const { hh, send } = await setup();
+    const user = hh.ctx.repos.users.byUsername(USER)!;
+    const secret = newTotpSecret();
+    hh.ctx.repos.users.setPendingTotp(user.id, secret);
+    hh.ctx.repos.users.enableTotp(user.id, timeStep(), []);
+    const ticket = (await send('POST', '/api/auth/login', { username: USER, password: PASSWORD })).json().ticket as string;
+    const candidates = new Set([-2, -1, 0, 1, 2].map((offset) => totpCode(secret, timeStep() + offset)));
+    const wrong = ['000000', '111111', '222222', '333333', '444444', '555555'].find((code) => !candidates.has(code))!;
+    const rejected = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+      hh.inject({ method: 'POST', url: '/api/auth/login/2fa', remoteAddress: `198.51.100.${i + 1}`, payload: { ticket, code: wrong } }),
+    ));
+    for (const result of rejected) expect(result.json().error).toBe('Invalid code');
+    const fresh = totpCode(secret, timeStep() + 1);
+    const right = await send('POST', '/api/auth/login/2fa', { ticket, code: fresh });
+    expect(right.statusCode).toBe(401);
+    expect(right.json().error).toMatch(/Too many wrong codes/);
+    const key = `auth.2fa.failures.${user.id}`;
+    const state = hh.ctx.repos.kv.get<{ lockedUntil: number }>(key)!;
+    expect(state.lockedUntil).toBeGreaterThan(Date.now());
+    // Simulate expiration without waiting or changing the server's clock.
+    hh.ctx.repos.kv.set(key, { ...state, lockedUntil: Date.now() - 1 });
+    expect((await send('POST', '/api/auth/login/2fa', { ticket, code: fresh })).statusCode).toBe(200);
+    expect(hh.ctx.repos.kv.get(key)).toBeUndefined();
+  });
+
+  it('rejects queued factors after password revocation and expired tickets without consuming a code', async () => {
+    const { hh } = await setup();
+    const users = hh.ctx.repos.users;
+    const user = users.byUsername(USER)!;
+    const secret = newTotpSecret();
+    users.setPendingTotp(user.id, secret);
+    users.enableTotp(user.id, timeStep(), [await hashRecoveryCode('abcde-fghjk')]);
+    const snapshot = users.byId(user.id)!;
+    const first = checkSecondFactor(hh.ctx, snapshot, 'abcde-fghjk', Date.now() + 60_000);
+    const queued = checkSecondFactor(hh.ctx, snapshot, 'abcde-fghjk', Date.now() + 60_000);
+    // Allow the first check to start its asynchronous recovery-code comparison.
+    await Promise.resolve();
+    users.updatePassword(user.id, 'revoked-hash');
+    expect(await first).toEqual({ ok: false, reason: 'expired' });
+    expect(await queued).toEqual({ ok: false, reason: 'expired' });
+    expect(users.unusedRecoveryCodes(user.id)).toHaveLength(1);
+    expect(await checkSecondFactor(hh.ctx, users.byId(user.id)!, 'abcde-fghjk', Date.now() - 1)).toEqual({ ok: false, reason: 'expired' });
+    expect(users.unusedRecoveryCodes(user.id)).toHaveLength(1);
   });
 
   it('is only available to logged-in users', async () => {
