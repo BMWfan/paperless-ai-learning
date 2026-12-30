@@ -29,6 +29,11 @@ describe('cookie mutation protection', () => {
     const denied = await h.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
     expect(denied.statusCode).toBe(403);
     expect(denied.cookies).toHaveLength(0);
+    for (const headers of [{}, { origin: 'https://other.invalid' }, { origin: 'null' }]) {
+      const noCookie = await h.app.inject({ method: 'POST', url: '/api/auth/logout', headers });
+      expect(noCookie.statusCode).toBe(403);
+      expect(noCookie.cookies).toHaveLength(0);
+    }
     const ok = await h.app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie, 'x-requested-with': 'Paperless-AI' } });
     expect(ok.statusCode).toBe(200);
   });

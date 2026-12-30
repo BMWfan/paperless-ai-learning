@@ -127,7 +127,19 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
     },
     transform: jsonSchemaTransform,
   });
-  await app.register(swaggerUi, { routePrefix: '/api-docs' });
+  await app.register(swaggerUi, {
+    routePrefix: '/api-docs',
+    // Swagger UI runs this function in the browser; never add the marker to another origin.
+    uiConfig: {
+      requestInterceptor: (request: { url: string; headers: Record<string, string> }) => {
+        const location = (globalThis as unknown as { location: { href: string; origin: string } }).location;
+        if (new URL(request.url, location.href).origin === location.origin) {
+          request.headers['X-Requested-With'] = 'Paperless-AI';
+        }
+        return request;
+      },
+    },
+  });
 
   // CORS: any origin may call the API with an API key (browser extension), but
   // credentials (cookies) are never shared cross-origin. The setup wizard takes no API key and is
@@ -151,6 +163,12 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       // OIDC redirects back from the identity provider using GET; do not break that flow.
       if (req.method === 'OPTIONS' || (!['GET', 'HEAD'].includes(req.method) && isFromOtherSite(req))) {
         return reply.code(403).send({ error: 'Signing in is only possible on the page of Paperless-AI' });
+      }
+      // A cross-site POST may omit the cookie (SameSite=Lax) yet still clear it in the response.
+      // Require the same-app marker even when there is no verified session.
+      if (req.method === 'POST' && req.routeOptions.url === '/api/auth/logout' &&
+        req.headers['x-requested-with'] !== 'Paperless-AI') {
+        return reply.code(403).send({ error: 'This request came from another page – open Paperless-AI itself to do this', code: 'cross_site' });
       }
       return;
     }
