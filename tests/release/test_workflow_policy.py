@@ -63,6 +63,22 @@ class WorkflowPolicy(unittest.TestCase):
         self.assertEqual(steps[build]['with']['push'], 'true')
         self.assertTrue(any(s.get('with', {}).get('ref') == '${{ needs.preflight.outputs.sha }}' for s in steps[gate+1:login]))
 
+    def test_build_embeds_only_verified_release_identity(self):
+        manual = workflow('manualPush.yml')
+        publish = manual['jobs']['publish']
+        build = next(s for s in publish['steps'] if 'build-push-action' in s.get('uses', ''))
+        self.assertEqual(build['with']['build-args'].strip(),
+                         'PAPERLESS_AI_RELEASE_VERSION=${{ needs.preflight.outputs.tag }}')
+        validation = workflow('docker-build-push.yml')
+        check = next(s for s in validation['jobs']['build']['steps'] if 'build-push-action' in s.get('uses', ''))
+        self.assertNotIn('PAPERLESS_AI_RELEASE_VERSION', check['with'].get('build-args', ''))
+        dockerfile = (ROOT / 'Dockerfile').read_text()
+        runtime = dockerfile.split('FROM runtime-${VARIANT}', 1)[1]
+        self.assertIn('ARG PAPERLESS_AI_RELEASE_VERSION=""', runtime)
+        self.assertIn('PAPERLESS_AI_RELEASE_VERSION=${PAPERLESS_AI_RELEASE_VERSION}', runtime)
+        self.assertIn('org.opencontainers.image.version="${PAPERLESS_AI_RELEASE_VERSION}"', runtime)
+        self.assertIn('org.opencontainers.image.source="https://github.com/BMWfan/paperless-ai-learning"', runtime)
+
     def test_rename_preserves_package_and_repository_gates(self):
         manual = workflow('manualPush.yml')
         model = workflow('model-regression.yml')

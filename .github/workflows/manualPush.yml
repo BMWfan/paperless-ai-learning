@@ -86,6 +86,8 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            PAPERLESS_AI_RELEASE_VERSION=${{ needs.preflight.outputs.tag }}
           tags: |
             ${{ env.RELEASE_IMAGE }}:${{ needs.preflight.outputs.tag }}
             ${{ env.RELEASE_IMAGE }}:sha-${{ needs.preflight.outputs.sha }}
