@@ -12,7 +12,7 @@ import { Cron } from 'croner';
 import type { ChatStreamEvent, ChatTurn, RagSource, RagStatus } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
-import { contextBudget, createRemoteEmbeddingClient, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
+import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexBase, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
 import {
   applyDocumentPrompt,
   applyQueryPrompt,
@@ -174,13 +174,14 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
 
   private onConfigChange(next: AppConfig, prev: AppConfig): void {
     const embeddingChanged = this.embeddingKey(next) !== this.embeddingKey(prev);
-    if (embeddingChanged) {
+    const connectionChanged = JSON.stringify(embeddingConnection(next)) !== JSON.stringify(embeddingConnection(prev));
+    if (embeddingChanged || connectionChanged) {
       this.abort?.abort(new Error('embedding configuration changed'));
       void this.embedder?.client.dispose?.();
       this.embedder = null;
     }
     if (next.rag.enabled !== prev.rag.enabled || next.rag.autoSync !== prev.rag.autoSync) this.schedule();
-    if (next.rag.enabled && (embeddingChanged || !prev.rag.enabled || next.paperless.url !== prev.paperless.url)) {
+    if (next.rag.enabled && (embeddingChanged || connectionChanged || !prev.rag.enabled || next.paperless.url !== prev.paperless.url)) {
       setTimeout(() => this.requestSync(), 1000).unref();
     }
     this.emitStatus();
@@ -203,9 +204,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   embeddingSetup(cfg: AppConfig = this.cfg): { key: string; prompts: EmbeddingPrompts; upgrade: { prompts: EmbeddingPrompts; key: string } | null } {
     const spec = embeddingSpec(cfg);
     if (spec.provider === 'none') return { key: 'none', prompts: NO_EMBEDDING_PROMPTS, upgrade: null };
-    const host =
-      spec.provider === 'ollama' ? cfg.ai.ollama.url : spec.provider === 'custom' ? cfg.ai.custom.baseUrl : spec.provider === 'azure' ? cfg.ai.azure.endpoint : '';
-    const base = `${spec.provider}:${spec.model}@${host}`;
+    const base = embeddingIndexBase(cfg);
     const auto = autoEmbeddingPrompts(spec.provider, spec.model);
     // Own prompts win; a bare "{query}" / "{text}" means "no prompt".
     const own = (value: string, bare: string[]) => (!value.trim() ? null : bare.includes(value.trim()) ? '' : value);
@@ -520,6 +519,8 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
         log.error(this.lastError);
         return;
       }
+      // A server/model/credential change may have aborted this sync as the response arrived.
+      if (signal.aborted) throw signal.reason;
       const items = pending.map((p, i) => ({ id: p.id, documentId: p.documentId, vector: vectors[i] }));
       // A manual OCR undo may evict passages while embedding is in flight.
       const existing = this.store.chunksWithMeta(items.map((item) => item.id));
@@ -607,15 +608,21 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     let mode: SearchResult['mode'] = 'keyword';
     if (this.vectors.count) {
       try {
+        const { key, prompts } = this.embeddingSetup();
+        const generation = this.vectorGeneration;
         const embedder = await this.getEmbedder();
         if (embedder) {
           const inputs = keywords.length ? [question, keywords.join(', ')] : [question];
-          const { query } = this.embeddingSetup().prompts;
+          const { query } = prompts;
           const [qv, kv] = await embedder.embed(
             inputs.map((q) => applyQueryPrompt(query, q)),
             'query',
             opts.signal,
           );
+          // A delayed response must not be used with a new endpoint/model or rebuilt index.
+          if (this.embeddingKey(this.cfg) !== key || this.ctx.repos.kv.get<string>('rag_embedding_key') !== key || this.vectorGeneration !== generation) {
+            throw new Error('Embedding index changed during search');
+          }
           const hits = this.vectors.search(qv, CANDIDATES, allowDocs);
           for (const h of hits) chunkDoc.set(h.id, h.documentId);
           lists.push({ weight: 1, ids: hits.map((h) => h.id) });

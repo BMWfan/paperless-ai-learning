@@ -377,6 +377,7 @@ export class OpenAiEmbeddingClient implements EmbeddingClient {
       model: string;
       azure?: { apiVersion: string };
       batchSize?: number;
+      redirect?: RequestInit['redirect'];
     },
   ) {
     this.id = `openai:${opts.model}`;
@@ -405,6 +406,7 @@ export class OpenAiEmbeddingClient implements EmbeddingClient {
         timeoutMs: 120_000,
         retries: 3,
         retryDelayMs: 1500,
+        redirect: this.opts.redirect,
         signal,
       }).catch((err) => {
         throw wrapError(err);

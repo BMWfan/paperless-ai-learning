@@ -881,10 +881,10 @@ export function RagSection({ draft, set, locked, localEmbeddings }: SectionProps
   const r = draft.rag;
   const hints: Record<Config['rag']['embeddingProvider'], string> = {
     local: 'Built-in multilingual model (runs on the CPU, no external service). Default: Xenova/multilingual-e5-small',
-    ollama: 'Uses the Ollama URL from the AI settings. Default: nomic-embed-text (run "ollama pull nomic-embed-text")',
-    openai: 'Uses the OpenAI API key. Default: text-embedding-3-small',
-    custom: 'Uses the base URL / key of the OpenAI-compatible provider. Default: text-embedding-3-small',
-    azure: 'Uses the Azure endpoint and key; enter the name of your embedding deployment as model.',
+    ollama: 'Default: nomic-embed-text (run "ollama pull nomic-embed-text"). Uses AI settings unless a separate server is enabled.',
+    openai: 'Default: text-embedding-3-small. Uses the OpenAI API key unless a separate server is enabled.',
+    custom: 'Default: text-embedding-3-small. Uses the compatible provider settings unless a separate server is enabled.',
+    azure: 'Enter the name of the embedding deployment as model. Uses AI settings unless a separate server is enabled.',
     none: 'Keyword search only (BM25). Smallest footprint, no semantic search.',
   };
   return (
@@ -917,6 +917,27 @@ export function RagSection({ draft, set, locked, localEmbeddings }: SectionProps
               </Field>
             )}
           </FormGrid>
+          {r.embeddingProvider !== 'local' && r.embeddingProvider !== 'none' && (
+            <>
+              <Switch
+                label="Separate embedding server"
+                description="Use a dedicated URL and optional provider-specific API key for embeddings, not the chat credentials. Switching endpoints can rebuild the vector index."
+                checked={r.embeddingSeparate}
+                locked={locked['rag.embeddingSeparate']}
+                onChange={(v) => set('rag.embeddingSeparate', v)}
+              />
+              {r.embeddingSeparate && (
+                <FormGrid>
+                  <Field label="Embedding server URL" locked={locked['rag.embeddingUrl']} hint="Base URL including /v1 for OpenAI-compatible servers; Azure: resource endpoint. No redirects.">
+                    <Input placeholder="https://embedding.example/v1" {...bind(draft, set, locked, 'rag.embeddingUrl')} />
+                  </Field>
+                  <Field label="Embedding API key" locked={locked['rag.embeddingApiKey']} hint="Required by Azure and OpenAI; optional for compatible providers and Ollama.">
+                    <SecretInput value={r.embeddingApiKey} onChange={(v) => set('rag.embeddingApiKey', v)} disabled={Boolean(locked['rag.embeddingApiKey'])} />
+                  </Field>
+                </FormGrid>
+              )}
+            </>
+          )}
           {r.embeddingProvider !== 'none' && <EmbeddingPromptFields draft={draft} set={set} locked={locked} />}
           <FormGrid className="lg:grid-cols-3">
             <Field label="Documents per answer" locked={locked['rag.topK']} hint="How many documents are given to the AI.">
