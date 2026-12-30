@@ -11,9 +11,58 @@ const log = logger.child({ module: 'auth' });
 
 export type SecondFactorResult =
   | { ok: true; method: 'totp' | 'recovery'; recoveryCodesLeft: number }
-  | { ok: false; reason: 'invalid' | 'reused' | 'off' };
+  | { ok: false; reason: 'invalid' | 'reused' | 'off' | 'locked'; retryAfterMinutes?: number };
+
+const MAX_FAILURES = 5;
+const LOCK_MS = 15 * 60_000;
+interface FailureState { createdAt: number; enabledAt: number; count: number; lockedUntil: number }
+/** Serialize attempts per account so concurrent recovery-code checks cannot bypass the limit. */
+const pending = new WeakMap<AppContext, Map<number, Promise<void>>>();
 
 export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: string): Promise<SecondFactorResult> {
+  let queue = pending.get(ctx);
+  if (!queue) {
+    queue = new Map();
+    pending.set(ctx, queue);
+  }
+  const previous = queue.get(user.id) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => gate);
+  queue.set(user.id, tail);
+  await previous;
+  try {
+    const current = ctx.repos.users.byId(user.id);
+    if (!current?.totp_secret || !current.totp_enabled_at || current.totp_enabled_at !== user.totp_enabled_at || current.created_at !== user.created_at) {
+      return { ok: false, reason: 'off' };
+    }
+    const key = `auth.2fa.failures.${user.id}`;
+    const saved = ctx.repos.kv.get<FailureState>(key);
+    // Store only counters, no secret or code. Persist across restarts, reset for re-enrollment.
+    const state = saved?.createdAt === current.created_at && saved.enabledAt === current.totp_enabled_at
+      ? saved
+      : { createdAt: current.created_at, enabledAt: current.totp_enabled_at, count: 0, lockedUntil: 0 };
+    if (state.lockedUntil > Date.now()) {
+      return { ok: false, reason: 'locked', retryAfterMinutes: Math.ceil((state.lockedUntil - Date.now()) / 60_000) };
+    }
+    const result = await checkCode(ctx, current, code);
+    if (result.ok) ctx.repos.kv.delete(key);
+    else if (result.reason === 'invalid') {
+      state.count++;
+      if (state.count >= MAX_FAILURES) {
+        state.count = 0;
+        state.lockedUntil = Date.now() + LOCK_MS;
+      }
+      ctx.repos.kv.set(key, state);
+    }
+    return result;
+  } finally {
+    release();
+    if (queue.get(user.id) === tail) queue.delete(user.id);
+  }
+}
+
+async function checkCode(ctx: AppContext, user: UserRow, code: string): Promise<SecondFactorResult> {
   const users = ctx.repos.users;
   if (!user.totp_secret || !user.totp_enabled_at) return { ok: false, reason: 'off' };
   const compact = code.replace(/\s/g, '');
@@ -34,7 +83,8 @@ export async function checkSecondFactor(ctx: AppContext, user: UserRow, code: st
   return { ok: false, reason: 'invalid' };
 }
 
-export function secondFactorError(reason: 'invalid' | 'reused' | 'off'): string {
+export function secondFactorError(reason: 'invalid' | 'reused' | 'off' | 'locked', retryAfterMinutes?: number): string {
+  if (reason === 'locked') return `Too many wrong codes – try again in ${retryAfterMinutes ?? 15} minute(s)`;
   if (reason === 'reused') return 'This code was already used – wait for the next one';
   if (reason === 'off') return 'Two-factor authentication is not enabled';
   return 'Invalid code';
