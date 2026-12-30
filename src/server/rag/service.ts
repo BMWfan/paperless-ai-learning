@@ -12,7 +12,7 @@ import { Cron } from 'croner';
 import type { ChatStreamEvent, ChatTurn, RagSource, RagStatus } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
-import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexHost, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
+import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexBase, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
 import {
   applyDocumentPrompt,
   applyQueryPrompt,
@@ -204,8 +204,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   embeddingSetup(cfg: AppConfig = this.cfg): { key: string; prompts: EmbeddingPrompts; upgrade: { prompts: EmbeddingPrompts; key: string } | null } {
     const spec = embeddingSpec(cfg);
     if (spec.provider === 'none') return { key: 'none', prompts: NO_EMBEDDING_PROMPTS, upgrade: null };
-    const host = embeddingIndexHost(cfg);
-    const base = `${spec.provider}:${spec.model}@${host}`;
+    const base = embeddingIndexBase(cfg);
     const auto = autoEmbeddingPrompts(spec.provider, spec.model);
     // Own prompts win; a bare "{query}" / "{text}" means "no prompt".
     const own = (value: string, bare: string[]) => (!value.trim() ? null : bare.includes(value.trim()) ? '' : value);
@@ -609,15 +608,21 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     let mode: SearchResult['mode'] = 'keyword';
     if (this.vectors.count) {
       try {
+        const { key, prompts } = this.embeddingSetup();
+        const generation = this.vectorGeneration;
         const embedder = await this.getEmbedder();
         if (embedder) {
           const inputs = keywords.length ? [question, keywords.join(', ')] : [question];
-          const { query } = this.embeddingSetup().prompts;
+          const { query } = prompts;
           const [qv, kv] = await embedder.embed(
             inputs.map((q) => applyQueryPrompt(query, q)),
             'query',
             opts.signal,
           );
+          // A delayed response must not be used with a new endpoint/model or rebuilt index.
+          if (this.embeddingKey(this.cfg) !== key || this.ctx.repos.kv.get<string>('rag_embedding_key') !== key || this.vectorGeneration !== generation) {
+            throw new Error('Embedding index changed during search');
+          }
           const hits = this.vectors.search(qv, CANDIDATES, allowDocs);
           for (const h of hits) chunkDoc.set(h.id, h.documentId);
           lists.push({ weight: 1, ids: hits.map((h) => h.id) });

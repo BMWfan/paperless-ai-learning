@@ -2,11 +2,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createRemoteEmbeddingClient, embeddingIndexHost } from '../../src/server/ai/factory.js';
+import { createRemoteEmbeddingClient, embeddingIndexBase } from '../../src/server/ai/factory.js';
 import { configSchema, SECRET_MASK } from '../../src/server/config/schema.js';
 import { ConfigStore, lenientParse } from '../../src/server/config/store.js';
 import { createHarness, makeTempDir, type Harness } from '../helpers/appHarness.js';
-import { MockLlm } from '../helpers/mockLlm.js';
+import { MockLlm, mockEmbedding } from '../helpers/mockLlm.js';
 
 const servers: MockLlm[] = [];
 let harness: Harness | undefined;
@@ -27,12 +27,17 @@ describe('separate embedding connection', () => {
     const raw = { ai: { custom: { baseUrl: 'http://chat.test/v1', apiKey: 'chat-secret' } }, rag: { embeddingProvider: 'custom' } };
     const legacy = configSchema.parse(raw);
     expect(legacy.rag.embeddingSeparate).toBe(false);
-    expect(embeddingIndexHost(legacy)).toBe('http://chat.test/v1');
+    expect(embeddingIndexBase(legacy)).toBe('custom:text-embedding-3-small@http://chat.test/v1');
     const changed = configSchema.parse({ ...raw, rag: { ...raw.rag, embeddingSeparate: true, embeddingUrl: 'http://embed.test/v1/', embeddingApiKey: 'dedicated' } });
-    expect(embeddingIndexHost(changed)).toBe('http://embed.test/v1');
+    expect(embeddingIndexBase(changed)).toMatch(/^separate:[a-f0-9]{64}$/);
+    expect(embeddingIndexBase(changed)).not.toContain('embed.test');
     expect(changed.ai).toEqual(legacy.ai);
-    expect(embeddingIndexHost(configSchema.parse({ rag: { embeddingProvider: 'openai' } }))).toBe('');
-    expect(embeddingIndexHost(configSchema.parse({ rag: { embeddingProvider: 'local', embeddingSeparate: true, embeddingUrl: 'http://embed.test/' } }))).toBe('');
+    expect(embeddingIndexBase(configSchema.parse({ rag: { embeddingProvider: 'openai' } }))).toBe('openai:text-embedding-3-small@');
+    expect(embeddingIndexBase(configSchema.parse({ rag: { embeddingProvider: 'local', embeddingSeparate: true, embeddingUrl: 'http://embed.test/' } }))).toBe(embeddingIndexBase(configSchema.parse({ rag: { embeddingProvider: 'local' } })));
+    const model = 'name@https://other.test/path';
+    const a = configSchema.parse({ rag: { embeddingProvider: 'custom', embeddingSeparate: true, embeddingModel: model, embeddingUrl: 'https://embed.test' } });
+    const b = configSchema.parse({ rag: { embeddingProvider: 'custom', embeddingSeparate: true, embeddingModel: 'name', embeddingUrl: 'https://other.test/path@https://embed.test' } });
+    expect(embeddingIndexBase(a)).not.toBe(embeddingIndexBase(b));
   });
 
   it('rejects unsafe URLs and fails closed when an invalid stored URL is dropped', () => {
@@ -60,6 +65,10 @@ describe('separate embedding connection', () => {
       expect(env.current.rag.embeddingApiKey).toBe('env-key');
       expect(env.redacted().rag.embeddingApiKey).toBe(SECRET_MASK);
       expect(env.lockedPaths['rag.embeddingApiKey']).toBe('RAG_EMBEDDING_API_KEY');
+      const invalid = ConfigStore.load(dir, { RAG_EMBEDDING_SEPARATE: 'truu', RAG_EMBEDDING_URL: 'https://other.test/v1', RAG_EMBEDDING_API_KEY: 'env-key' });
+      expect(invalid.current.rag.embeddingSeparate).toBe(true);
+      expect(invalid.current.rag.embeddingUrl).toBe('');
+      expect(invalid.current.rag.embeddingApiKey).toBe('');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -105,6 +114,64 @@ describe('separate embedding connection', () => {
       await expect(createRemoteEmbeddingClient(cfg)!.embed(['synthetic'], 'query')).rejects.toThrow();
       expect(target.requests).toHaveLength(0);
     } finally {
+      origin.closeAllConnections();
+      await new Promise<void>((resolve) => origin.close(() => resolve()));
+    }
+  });
+
+  it('discards reflected provider error bodies while retaining safe status information', async () => {
+    const origin = http.createServer((_req, res) => {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'synthetic secret-key and private document text' } }));
+    });
+    await new Promise<void>((resolve) => origin.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${(origin.address() as AddressInfo).port}/v1/private-path`;
+      for (const provider of ['custom', 'ollama'] as const) {
+        const cfg = configSchema.parse({ rag: { embeddingProvider: provider, embeddingSeparate: true, embeddingUrl: url, embeddingApiKey: 'secret-key' } });
+        const err = await createRemoteEmbeddingClient(cfg)!.embed(['private document text'], 'query').catch((e: unknown) => e);
+        expect(err).toMatchObject({ message: 'Separate embedding request failed with HTTP 401 (check the dedicated API key)', info: { status: 401 } });
+        expect(String(err)).not.toMatch(/secret-key|private document text|private-path/);
+      }
+    } finally {
+      origin.closeAllConnections();
+      await new Promise<void>((resolve) => origin.close(() => resolve()));
+    }
+  });
+
+  it('does not rank delayed endpoint-A vectors against the rebuilt endpoint-B index', async () => {
+    let release!: () => void;
+    let queryArrived!: () => void;
+    const arrived = new Promise<void>((resolve) => { queryArrived = resolve; });
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const origin = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as { input: string[] };
+      if (body.input.includes('delayed-query')) {
+        queryArrived();
+        await blocked;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: body.input.map((text, index) => ({ index, embedding: mockEmbedding(text) })) }));
+    });
+    await new Promise<void>((resolve) => origin.listen(0, '127.0.0.1', resolve));
+    try {
+      const firstUrl = `http://127.0.0.1:${(origin.address() as AddressInfo).port}/v1`;
+      const second = await embeddingServer();
+      harness = await createHarness({ embedding: 'custom', config: { rag: { embeddingSeparate: true, embeddingUrl: firstUrl } } });
+      harness.paperless.addDocument({ title: 'Synthetic delayed-query invoice', content: 'Synthetic electricity invoice with delayed-query text.' });
+      await harness.rag.sync();
+      expect(harness.rag.status().embedded).toBeGreaterThan(0);
+      const query = harness.rag.search('delayed-query');
+      await arrived;
+      harness.ctx.config.update({ rag: { embeddingUrl: second.openaiUrl } });
+      await harness.rag.sync();
+      expect(second.embeddingRequests().length).toBeGreaterThan(0);
+      release();
+      expect((await query).mode).toBe('keyword');
+    } finally {
+      release();
       origin.closeAllConnections();
       await new Promise<void>((resolve) => origin.close(() => resolve()));
     }

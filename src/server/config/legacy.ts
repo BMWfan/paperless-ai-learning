@@ -243,5 +243,14 @@ export function configFromEnv(env: Env): EnvMappingResult {
     set(values, m.path, parsed);
     paths.set(m.path, m.env);
   }
+  // Unlike ordinary optional settings, a malformed explicit isolation switch must
+  // not silently send document text to the legacy (chat) endpoint.
+  const separate = env.RAG_EMBEDDING_SEPARATE;
+  if (separate?.trim() && parseBool(separate) === undefined) {
+    for (const [path, value] of [['rag.embeddingSeparate', true], ['rag.embeddingUrl', ''], ['rag.embeddingApiKey', '']] as const) {
+      set(values, path, value);
+      paths.set(path, 'RAG_EMBEDDING_SEPARATE');
+    }
+  }
   return { values: values as DeepPartial<AppConfig>, paths, empty };
 }
