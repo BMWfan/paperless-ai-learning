@@ -108,8 +108,7 @@ PostgreSQL 18 parent-directory mount. It uses a distinct database volume and
 a distinct project name for **all** media, ngx and Learning volumes. Its three
 app services also use a PG18 project-specific image tag to avoid retagging the
 PG16 application image. This
-is a fresh counterpart, not an in-place major database migration; the existing
-PG16 pin and retained project are unchanged. PostgreSQL 19 is not qualified.
+is a fresh counterpart, not an in-place major database migration; the PG16 default major, mount and retained project are unchanged by this overlay. The separately qualified 16.16 patch does not change the major or mount. PostgreSQL 19 is not qualified.
 
 Use a new empty PG18 project (never reuse the PG16 name). For a local
 disposable run, first verify that the resolved configuration belongs to this

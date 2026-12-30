@@ -33,6 +33,7 @@ describe('real PDFium renderer (offline synthetic documents)', () => {
     expect(Math.max(first.image.width, first.image.height)).toBe(100);
     expect(first.image.data.length).toBe(first.image.width * first.image.height * 3);
     expect(first.image.data.some((x) => x < 128)).toBe(true);
+    expect(first.image.data.some((x) => x > 240)).toBe(true);
     for await (const p of renderPages(pdf, { dpi: 72, maxPages: 0 })) {
       expect(p.index).toBe(0);
       break;
