@@ -131,10 +131,12 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
     routePrefix: '/api-docs',
     // Swagger UI runs this function in the browser; never add the marker to another origin.
     uiConfig: {
-      requestInterceptor: (request: { url: string; headers: Record<string, string> }) => {
+      requestInterceptor: (request) => {
+        // The plugin types the browser client request as a Fetch Request rather than Swagger's plain object.
+        const outgoing = request as unknown as { url: string; headers: Record<string, string> };
         const location = (globalThis as unknown as { location: { href: string; origin: string } }).location;
-        if (new URL(request.url, location.href).origin === location.origin) {
-          request.headers['X-Requested-With'] = 'Paperless-AI';
+        if (new URL(outgoing.url, location.href).origin === location.origin) {
+          outgoing.headers['X-Requested-With'] = 'Paperless-AI';
         }
         return request;
       },
