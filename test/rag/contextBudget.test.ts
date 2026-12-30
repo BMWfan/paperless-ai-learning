@@ -88,3 +88,76 @@ describe('bounded archive chat context', () => {
     }
   });
 });
+
+describe('context integrity across retrieval and streaming', () => {
+  it('uses a bounded first passage for metadata-only results even for very long documents', async () => {
+    h = await createHarness({ embedding: 'none' });
+    h.rag.store.upsertDocument({ id: 501, title: 'Large synthetic document', modified: '2026-01-01', contentHash: 'long', correspondent: 'Arctic Example', documentType: null, created: '2026-01-01', tags: [] }, Array.from({ length: 250 }, (_, i) => `passage ${i}`));
+    vi.spyOn(h.rag.store, 'ftsSearch').mockReturnValue([]);
+    const whole = vi.spyOn(h.rag.store, 'documentChunks');
+    const first = vi.spyOn(h.rag.store, 'firstDocumentChunk');
+    const result = await h.rag.search('documents from Arctic Example');
+    expect(result.documents[0]?.documentId).toBe(501);
+    expect(result.documents[0]?.chunks[0]?.text).toBe('passage 0');
+    expect(first).toHaveBeenCalledWith(501);
+    expect(whole).not.toHaveBeenCalled();
+  });
+
+  it('assigns dense citation numbers after skipping unavailable/blank source passages', async () => {
+    h = await createHarness({ embedding: 'none', config: { rag: { queryExpansion: false } } });
+    h.llm.reply('Synthetic [1][2]');
+    const docs = [doc(h, 1, ['First evidence'], [0]), doc(h, 2, ['   '], [0]), doc(h, 3, ['Third evidence'], [0])];
+    vi.spyOn(h.rag, 'search').mockResolvedValue({ query: 'example', terms: ['example'], documents: docs, mode: 'keyword', tookMs: 1 });
+    const events = await chat(h, 'example');
+    const sources = events.find((e) => e.type === 'sources');
+    if (!sources || sources.type !== 'sources') throw new Error('Missing sources');
+    expect(sources.sources.map((src) => [src.n, src.documentId])).toEqual([[1, 1], [2, 3]]);
+    const user = request(h).messages.find((m) => m.role === 'user')!.content;
+    expect(user).toContain('[1]');
+    expect(user).toContain('[2]');
+    expect(user).not.toContain('[3]');
+  });
+
+  it('discards retrieved stale passages when a new native index revision replaces them', async () => {
+    h = await createHarness({ embedding: 'none', config: { rag: { queryExpansion: false } } });
+    h.llm.reply('No matching context');
+    const old = doc(h, 1, ['OLD REJECTED OCR', 'Old nearby passage'], [0]);
+    vi.spyOn(h.rag, 'search').mockImplementation(async () => {
+      doc(h!, 1, ['NEW corrected text', 'new neighbor', 'third', 'fourth'], [0]);
+      return { query: 'example', terms: ['example'], documents: [old], mode: 'keyword', tookMs: 1 };
+    });
+    const events = await chat(h, 'example');
+    const sources = events.find((e) => e.type === 'sources');
+    if (!sources || sources.type !== 'sources') throw new Error('Missing sources');
+    expect(sources.sources).toEqual([]);
+    const user = request(h).messages.find((m) => m.role === 'user')!.content;
+    expect(user).not.toMatch(/OLD REJECTED OCR|NEW corrected text|new neighbor/);
+  });
+
+  it('checks archive identity after streaming yields and refuses old evidence after a config switch', async () => {
+    h = await createHarness({ embedding: 'none', config: { rag: { queryExpansion: true } } });
+    const generator = h.rag.chat('example', []);
+    const first = await generator.next();
+    // An empty index may yield an initial indexing status first.
+    if (!first.done && first.value.type === 'status' && first.value.message.includes('empty')) await generator.next();
+    h.ctx.config.update({ paperless: { token: 'synthetic-new-token' } });
+    await expect(generator.next()).rejects.toThrow('connection changed');
+    expect(h.llm.requests).toHaveLength(0);
+  });
+
+  it('checks content revision after sources have been yielded and before inference', async () => {
+    h = await createHarness({ embedding: 'none', config: { rag: { queryExpansion: false } } });
+    const retrieved = doc(h, 1, ['OCR result to be undone'], [0]);
+    vi.spyOn(h.rag, 'search').mockResolvedValue({ query: 'example', terms: ['example'], documents: [retrieved], mode: 'keyword', tookMs: 1 });
+    const generator = h.rag.chat('example', []);
+    for (;;) {
+      const current = await generator.next();
+      if (current.done) throw new Error('Missing sources');
+      if (current.value.type === 'sources') break;
+    }
+    h.rag.store.deleteDocument(1);
+    await generator.next(); // writing status
+    await expect(generator.next()).rejects.toThrow('Document index changed');
+    expect(h.llm.requests).toHaveLength(0);
+  });
+});

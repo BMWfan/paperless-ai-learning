@@ -50,6 +50,9 @@ export function metadataKey(d: Pick<RagDocumentMeta, 'title' | 'correspondent' |
 export class RagStore {
   /** Results of aggregate queries, dropped on every change (status is polled frequently). */
   private readonly cache = new Map<string, unknown>();
+  private contentGeneration = 0;
+  /** In-memory generation for detecting document/excerpt changes during an active request. */
+  get revision(): number { return this.contentGeneration; }
 
   constructor(private readonly db: Db) {}
 
@@ -78,6 +81,7 @@ export class RagStore {
 
   /** Replace a document and its passages. Returns the ids of the new chunks. */
   upsertDocument(doc: RagDocumentMeta, chunks: string[]): number[] {
+    this.contentGeneration++;
     this.cache.clear();
     return this.db.transaction(() => {
       this.deleteDocumentRows(doc.id);
@@ -116,11 +120,13 @@ export class RagStore {
   }
 
   deleteDocument(documentId: number): number[] {
+    this.contentGeneration++;
     this.cache.clear();
     return this.db.transaction(() => this.deleteDocumentRows(documentId))();
   }
 
   clear(): void {
+    this.contentGeneration++;
     this.cache.clear();
     this.db.transaction(() => {
       this.db.exec(`DELETE FROM rag_chunks; DELETE FROM rag_documents; DELETE FROM rag_fts;`);
@@ -228,6 +234,11 @@ export class RagStore {
     return this.db
       .prepare('SELECT id, document_id AS documentId, idx, text FROM rag_chunks WHERE document_id = ? ORDER BY idx')
       .all(documentId) as StoredChunk[];
+  }
+
+  /** Metadata-only matches need only the first chunk, not the entire document. */
+  firstDocumentChunk(documentId: number): StoredChunk | undefined {
+    return this.db.prepare('SELECT id, document_id AS documentId, idx, text FROM rag_chunks WHERE document_id = ? ORDER BY idx LIMIT 1').get(documentId) as StoredChunk | undefined;
   }
 
   /** Bounded adjacent passages for context backfill; never load a whole long document. */

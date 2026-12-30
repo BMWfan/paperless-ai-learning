@@ -674,7 +674,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
       const hitDocs = new Set(chunkDoc.values());
       for (const doc of specific) {
         if (hitDocs.has(doc) || (allowDocs && !allowDocs.has(doc))) continue;
-        const first = this.store.documentChunks(doc)[0];
+        const first = this.store.firstDocumentChunk(doc);
         if (!first) continue;
         chunkDoc.set(first.id, doc);
         scores.set(first.id, membership.get(doc) ?? 0);
@@ -736,11 +736,11 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   }
 
   /** Rank evidence before truncating, backfill bounded neighbors, and keep the total estimate within budget. */
-  private buildContext(result: SearchResult, budget: number): { text: string; used: Map<number, string> } {
-    type Block = { n: number; meta: string; ranked: StoredChunk[]; fullShort: StoredChunk[] | null; body: string; text: string; cost: number };
+  private buildContext(result: SearchResult, budget: number): { text: string; used: Map<number, { n: number; body: string }> } {
+    type Block = { n: number; sourceN: number; meta: string; ranked: StoredChunk[]; fullShort: StoredChunk[] | null; body: string; text: string; cost: number };
     const blocks: Block[] = [];
     let remaining = Math.max(0, Math.floor(budget));
-    const build = (plan: Pick<Block, 'n' | 'meta' | 'ranked' | 'fullShort'>, allowance: number): Block | null => {
+    const build = (plan: Pick<Block, 'n' | 'sourceN' | 'meta' | 'ranked' | 'fullShort'>, allowance: number): Block | null => {
       if (allowance < 32) return null;
       const title = truncateToTokens(plan.meta, Math.min(96, Math.floor(allowance / 3))).text;
       const header = `[${plan.n}] ${title}`;
@@ -771,12 +771,19 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     };
     result.documents.forEach((doc, i) => {
       if (remaining < 32 || !doc.chunks.length) return;
+      // Search can complete before exact facts or another sync. Never combine stale hits with
+      // a replacement document (including reused SQLite rowids) or newly fetched neighbors.
+      const fresh = this.store.chunksWithMeta(doc.chunks.map((chunk) => chunk.id));
+      if (doc.chunks.some((chunk) => {
+        const current = fresh.get(chunk.id);
+        return !current || current.documentId !== chunk.documentId || current.idx !== chunk.idx || current.text !== chunk.text || current.chunkCount !== chunk.chunkCount || metadataKey(current) !== metadataKey(chunk);
+      })) return;
       const first = doc.chunks[0];
       const fullShort = first.chunkCount <= 3 ? this.store.documentChunks(doc.documentId) : null;
       const neighbors = fullShort ?? doc.chunks.flatMap((chunk) => this.store.chunksNear(doc.documentId, chunk.idx));
       const ranked = [...new Map([...doc.chunks, ...neighbors].map((c) => [c.id, c])).values()];
       const allowance = Math.min(remaining, Math.max(128, Math.floor(remaining / Math.min(result.documents.length - i, 4))));
-      const block = build({ n: i + 1, meta: metaLine(first), ranked, fullShort }, allowance);
+      const block = build({ n: blocks.length + 1, sourceN: i + 1, meta: metaLine(first), ranked, fullShort }, allowance);
       if (block) {
         blocks.push(block);
         remaining -= block.cost;
@@ -792,7 +799,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
         remaining -= expanded.cost - current.cost;
       }
     }
-    return { text: blocks.map((block) => block.text).join('\n\n'), used: new Map(blocks.map((block) => [block.n, block.body])) };
+    return { text: blocks.map((block) => block.text).join('\n\n'), used: new Map(blocks.map((block) => [block.sourceN, { n: block.n, body: block.body }])) };
   }
 
   // ------------------------------------------------------------------ chat
@@ -865,6 +872,11 @@ Return JSON {"query": string, "keywords": string[]}:
     const llm = this.ctx.llm();
     const cfg = this.cfg;
     const archive = this.ctx.paperless();
+    const verifyConnection = () => {
+      if (!this.ctx.paperlessConfigured() || this.ctx.paperless() !== archive || JSON.stringify(this.cfg.ai) !== JSON.stringify(cfg.ai)) {
+        throw new Error('Paperless or AI connection changed during chat; retry the question');
+      }
+    };
     const contextWindow = contextBudget(cfg.ai);
     const maxAnswer = Math.max(1, Math.min(Math.max(cfg.ai.responseTokens, 2000), Math.floor(contextWindow / 4)));
     // Leave room for chat templates and model-specific tokenisation variance; estimates are not exact.
@@ -887,6 +899,7 @@ Return JSON {"query": string, "keywords": string[]}:
     let keywords: string[] = [];
     if (cleanHistory.length || this.cfg.rag.queryExpansion) {
       yield { type: 'status', message: 'Understanding the question…' };
+      verifyConnection();
       const analysis = await this.analyzeQuery(question, cleanHistory, signal);
       // Follow-up questions need the rewritten (standalone) query; for first questions the user's
       // own wording stays authoritative and the AI keywords only complement it.
@@ -894,10 +907,11 @@ Return JSON {"query": string, "keywords": string[]}:
       keywords = analysis.keywords;
     }
     yield { type: 'status', message: 'Searching documents…' };
+    verifyConnection();
     const hasFilters = Object.values(opts.filters ?? {}).some(Boolean);
     // Exact archive counts currently describe the unfiltered query. Do not mix them with filtered excerpts.
     const [result, facts] = await Promise.all([this.search(query, { filters: opts.filters, keywords, signal }), hasFilters ? Promise.resolve(null) : archiveFacts(this.ctx, query)]);
-    if (!this.ctx.paperlessConfigured() || this.ctx.paperless() !== archive) throw new Error('Paperless connection changed during chat; retry the question');
+    verifyConnection();
     let remaining = inputBudget - baseCost;
     const fullFacts = facts ? `\n\nArchive facts (exact numbers from Paperless):\n${facts}` : '';
     // Never truncate an exact count or amount: either include the whole fact block or omit it.
@@ -914,16 +928,19 @@ Return JSON {"query": string, "keywords": string[]}:
       historyMsgs.unshift({ role: turn.role, content });
     }
     const context = this.buildContext(result, Math.max(0, Math.min(cfg.rag.contextTokens, remaining)));
-    const sources = this.toSources(result).filter((source) => context.used.has(source.n)).map((source) => ({
-      ...source,
-      snippet: makeSnippet(context.used.get(source.n)!, result.terms),
-    }));
+    const revision = this.store.revision;
+    const sources = this.toSources(result).flatMap((source) => {
+      const selected = context.used.get(source.n);
+      return selected ? [{ ...source, n: selected.n, snippet: makeSnippet(selected.body, result.terms) }] : [];
+    });
     yield { type: 'sources', sources };
     const user = `${questionText}${factsText}${context.text ? excerptLabel + context.text : emptyText}`;
     const messages: ChatMessage[] = [{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: user }];
     const estimatedPrompt = messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
     if (estimatedPrompt > inputBudget) throw new Error('Configured chat context budget exceeded');
     yield { type: 'status', message: 'Writing answer…' };
+    verifyConnection();
+    if (this.store.revision !== revision) throw new Error('Document index changed during chat; retry the question');
     let usage: Usage | undefined;
     let truncated = false;
     let text = '';
