@@ -93,6 +93,32 @@ describe('two-factor authentication', () => {
     expect((await send('POST', '/api/auth/login/2fa', { ticket, code: fresh[1] })).json().code).toBe('ticket_expired');
   });
 
+  it('locks the account after five wrong codes across different addresses and retains the counter in the DB', async () => {
+    const { hh, send } = await setup();
+    const user = hh.ctx.repos.users.byUsername(USER)!;
+    const secret = newTotpSecret();
+    hh.ctx.repos.users.setPendingTotp(user.id, secret);
+    hh.ctx.repos.users.enableTotp(user.id, timeStep(), []);
+    const ticket = (await send('POST', '/api/auth/login', { username: USER, password: PASSWORD })).json().ticket as string;
+    const candidates = new Set([-2, -1, 0, 1, 2].map((offset) => totpCode(secret, timeStep() + offset)));
+    const wrong = ['000000', '111111', '222222', '333333', '444444', '555555'].find((code) => !candidates.has(code))!;
+    const rejected = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+      hh.inject({ method: 'POST', url: '/api/auth/login/2fa', remoteAddress: `198.51.100.${i + 1}`, payload: { ticket, code: wrong } }),
+    ));
+    for (const result of rejected) expect(result.json().error).toBe('Invalid code');
+    const fresh = totpCode(secret, timeStep() + 1);
+    const right = await send('POST', '/api/auth/login/2fa', { ticket, code: fresh });
+    expect(right.statusCode).toBe(401);
+    expect(right.json().error).toMatch(/Too many wrong codes/);
+    const key = `auth.2fa.failures.${user.id}`;
+    const state = hh.ctx.repos.kv.get<{ lockedUntil: number }>(key)!;
+    expect(state.lockedUntil).toBeGreaterThan(Date.now());
+    // Simulate expiration without waiting or changing the server's clock.
+    hh.ctx.repos.kv.set(key, { ...state, lockedUntil: Date.now() - 1 });
+    expect((await send('POST', '/api/auth/login/2fa', { ticket, code: fresh })).statusCode).toBe(200);
+    expect(hh.ctx.repos.kv.get(key)).toBeUndefined();
+  });
+
   it('is only available to logged-in users', async () => {
     const { hh, send } = await setup();
     expect((await send('POST', '/api/account/2fa/setup', {}, undefined, hh.apiKeyHeaders())).statusCode).toBe(403);

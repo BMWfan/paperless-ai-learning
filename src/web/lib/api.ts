@@ -47,7 +47,7 @@ function describeError(data: unknown, status: number): string {
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const res = await fetch(path, {
     method: init.method ?? (init.body !== undefined ? 'POST' : 'GET'),
-    headers: init.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    headers: { 'X-Requested-With': 'Paperless-AI', ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     credentials: 'same-origin',
     signal: init.signal,
@@ -80,7 +80,7 @@ export function qs(params: Record<string, string | number | boolean | undefined 
 export async function streamEvents<E>(path: string, body: unknown, onEvent: (e: E) => void, signal?: AbortSignal): Promise<void> {
   const res = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-Requested-With': 'Paperless-AI' },
     body: JSON.stringify(body),
     credentials: 'same-origin',
     signal,

@@ -84,6 +84,17 @@ function isSetupRequest(req: FastifyRequest): boolean {
   return /^\/api\/setup(\/|$)/.test(pathname);
 }
 
+/** Sign-in endpoints must not expose credential attempts or session operations to cross-origin pages. */
+function isSignInRequest(req: FastifyRequest): boolean {
+  let pathname = req.url.split('?')[0];
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // Invalid path will not match a valid auth endpoint.
+  }
+  return /^\/api\/auth(?:\/|$)/i.test(pathname);
+}
+
 /** Browsers tell with Sec-Fetch-Site who sent a request (only to https:// and localhost addresses). */
 function isFromOtherSite(req: FastifyRequest): boolean {
   const site = req.headers['sec-fetch-site'];
@@ -136,6 +147,13 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       }
       return;
     }
+    if (isSignInRequest(req)) {
+      // OIDC redirects back from the identity provider using GET; do not break that flow.
+      if (req.method === 'OPTIONS' || (!['GET', 'HEAD'].includes(req.method) && isFromOtherSite(req))) {
+        return reply.code(403).send({ error: 'Signing in is only possible on the page of Paperless-AI' });
+      }
+      return;
+    }
     reply.header('Access-Control-Allow-Origin', '*');
     reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key, Access-Control-Allow-Private-Network');
@@ -149,6 +167,13 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
     const url = req.routeOptions.url ?? '';
     let level: AuthLevel = req.routeOptions.config?.auth ?? (url.startsWith('/api/') || url.startsWith('/chat/') ? 'user' : 'public');
     req.principal = await authenticate(ctx, req);
+    // Cookie authentication is ambient browser authority. Require a same-app marker on mutations.
+    // Check the *verified* credential source, not presence of an arbitrary Authorization header.
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.principal?.kind === 'user' && req.principal.via === 'cookie') {
+      if (isFromOtherSite(req) || req.headers['x-requested-with'] !== 'Paperless-AI') {
+        return reply.code(403).send({ error: 'This request came from another page – open Paperless-AI itself to do this', code: 'cross_site' });
+      }
+    }
     if (level === 'public') return;
     if (level === 'setup') {
       // Open only on a fresh installation (nobody could log in yet); afterwards a logged-in user is
@@ -205,6 +230,8 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
   await app.register(calendarRoutes(services));
 
   // Web UI (single page app)
+  const UI_CSP =
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'";
   const staticDir = opts.staticDir;
   const indexFile = staticDir ? path.join(staticDir, 'index.html') : null;
   const hasUi = Boolean(indexFile && fs.existsSync(indexFile));
@@ -217,7 +244,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       maxAge: '7d',
       immutable: true,
       setHeaders: (res, file) => {
-        if (file.endsWith('.html')) res.header('Cache-Control', 'no-cache');
+        if (file.endsWith('.html')) res.header('Cache-Control', 'no-cache').header('Content-Security-Policy', UI_CSP);
       },
     });
   }
@@ -229,10 +256,7 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
       return reply
         .type('text/html; charset=utf-8')
         .header('Cache-Control', 'no-cache')
-        .header(
-          'Content-Security-Policy',
-          "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
-        )
+        .header('Content-Security-Policy', UI_CSP)
         .send(indexHtml);
     }
     if (req.method === 'GET' && !isApi && !indexHtml) {
