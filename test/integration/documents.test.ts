@@ -136,6 +136,33 @@ describe('document browsing', () => {
     expect(playground.json()).toHaveLength(1);
   });
 
+  it('selects only the requested positive native document IDs, in input order without duplicates', async () => {
+    h.paperless.clearRequests();
+    h.llm.clearRequests();
+    const res = await h.inject({ method: 'GET', url: '/api/playground/documents/by-id?ids=2,%201,%202', headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().map((doc: { id: number }) => doc.id)).toEqual([2, 1]);
+    const calls = h.paperless.calls('GET', '/api/documents/').filter((call) => call.query.id__in);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].query).toMatchObject({ id__in: '2,1', page_size: '2' });
+    expect(calls[0].query.fields).not.toContain('content');
+    expect(h.paperless.patches()).toHaveLength(0);
+    expect(h.llm.chatRequests()).toHaveLength(0);
+  });
+
+  it('fails closed without partial selection when a requested ID is unavailable', async () => {
+    const res = await h.inject({ method: 'GET', url: '/api/playground/documents/by-id?ids=2,999,1', headers: auth });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: expect.stringContaining('No partial selection') });
+  });
+
+  it.each(['', '0', '-1', '1e2', '1.1', '9007199254740992', ',1', Array(49).fill('1').join(',')])('rejects invalid ID selection %s before archive access', async (ids) => {
+    h.paperless.clearRequests();
+    const res = await h.inject({ method: 'GET', url: '/api/playground/documents/by-id?ids=' + encodeURIComponent(ids), headers: auth });
+    expect(res.statusCode).toBe(400);
+    expect(h.paperless.calls('GET', '/api/documents/')).toHaveLength(0);
+  });
+
   it('returns document details and thumbnails', async () => {
     const res = await h.inject({ method: 'GET', url: '/api/documents/2', headers: auth });
     expect(res.json()).toMatchObject({

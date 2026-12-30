@@ -59,8 +59,13 @@ export default function PlaygroundPage() {
   const pickedManually = useRef(false);
   const [runs, setRuns] = useState<Record<number, RunState>>({});
   const [running, setRunning] = useState(false);
+  const runActive = useRef(false);
   const [stopRequested, setStopRequested] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [documentIds, setDocumentIds] = useState('');
+  const [loadingIds, setLoadingIds] = useState(false);
+  const [idsError, setIdsError] = useState('');
+  const idsRequest = useRef<AbortController | null>(null);
   // A prompt of the library to test (?prompt=<id>), otherwise the system prompt in use.
   const [requested] = useState(() => Number(new URLSearchParams(window.location.search).get('prompt')) || null);
 
@@ -87,23 +92,53 @@ export default function PlaygroundPage() {
     if (docs.data && !pickedManually.current) setSelected(new Map(docs.data.slice(0, 6).map((d) => [d.id, d])));
   }, [docs.data]);
   const pick = (fn: (prev: Map<number, DocumentSummary>) => Map<number, DocumentSummary>) => {
+    if (idsRequest.current || runActive.current) return;
     pickedManually.current = true;
+    setIdsError('');
     setSelected(fn);
   };
   const results = docs.data ?? [];
-  const shownDocs = [...[...selected.values()].filter((d) => !results.some((r) => r.id === d.id)), ...results];
+  const shownDocs = [...selected.values(), ...results.filter((d) => !selected.has(d.id))];
+  const selectById = async () => {
+    if (!documentIds.trim() || idsRequest.current || runActive.current) return;
+    pickedManually.current = true;
+    setSelected(new Map());
+    setRuns({});
+    setIdsError('');
+    setLoadingIds(true);
+    const controller = new AbortController();
+    idsRequest.current = controller;
+    try {
+      const matched = await get<DocumentSummary[]>(`/api/playground/documents/by-id${qs({ ids: documentIds.trim() })}`, controller.signal);
+      if (controller.signal.aborted) return;
+      setSelected(new Map(matched.map((doc) => [doc.id, doc])));
+      setDocumentIds(matched.map((doc) => doc.id).join(', '));
+    } catch (err) {
+      if (!controller.signal.aborted) setIdsError(errorMessage(err));
+    } finally {
+      if (idsRequest.current === controller) {
+        idsRequest.current = null;
+        if (!controller.signal.aborted) setLoadingIds(false);
+      }
+    }
+  };
 
   const stopRef = useRef(false);
   // Leaving the page stops a running batch (no more model calls in the background).
   useEffect(
     () => () => {
       stopRef.current = true;
+      idsRequest.current?.abort();
+      idsRequest.current = null;
     },
     [],
   );
   const run = async () => {
+    if (idsRequest.current || runActive.current) return;
     const ids = [...selected.keys()];
     if (!ids.length) return toast.info('Select at least one document');
+    runActive.current = true;
+    pickedManually.current = true;
     setRunning(true);
     setStopRequested(false);
     stopRef.current = false;
@@ -118,6 +153,7 @@ export default function PlaygroundPage() {
         setRuns((r) => ({ ...r, [id]: { status: 'error', error: errorMessage(err) } }));
       }
     }
+    runActive.current = false;
     setRunning(false);
   };
 
@@ -190,7 +226,7 @@ export default function PlaygroundPage() {
                   Stop after current
                 </Button>
               ) : (
-                <Button variant="primary" icon={<Play className="size-4" />} onClick={run}>
+                <Button variant="primary" icon={<Play className="size-4" />} onClick={run} disabled={loadingIds || !selected.size}>
                   Analyze {selected.size} document{selected.size === 1 ? '' : 's'}
                 </Button>
               )}
@@ -250,15 +286,24 @@ export default function PlaygroundPage() {
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Input className="h-8 w-full py-1 text-xs sm:w-48" placeholder="Search…" aria-label="Search documents" value={query} onChange={(e) => setQuery(e.target.value)} />
-              <Button size="sm" variant="ghost" onClick={() => pick((sel) => new Map([...sel, ...results.map((d) => [d.id, d] as const)]))}>
+              <Button size="sm" variant="ghost" disabled={running || loadingIds} onClick={() => pick((sel) => new Map([...sel, ...results.map((d) => [d.id, d] as const)]))}>
                 All
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => pick(() => new Map())}>
+              <Button size="sm" variant="ghost" disabled={running || loadingIds} onClick={() => pick(() => new Map())}>
                 None
               </Button>
             </div>
           }
         >
+          <div className="mb-3 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input className="min-w-36 flex-1 text-xs" aria-label="Exact document IDs" placeholder="Document IDs, e.g. 17, 42, 99" value={documentIds} maxLength={1024} disabled={running || loadingIds} onChange={(e) => setDocumentIds(e.target.value)} />
+              <Button size="sm" variant="subtle" disabled={running || loadingIds || !documentIds.trim()} onClick={selectById}>{loadingIds ? 'Loading…' : 'Select IDs'}</Button>
+              <Button size="sm" variant="ghost" disabled={running || loadingIds || !selected.size} onClick={() => setDocumentIds([...selected.keys()].join(', '))}>Use selected IDs</Button>
+            </div>
+            <p className="hint">Select up to 48 IDs in the order to analyze them. A missing document leaves the selection empty.</p>
+            {idsError && <Alert tone="danger">{idsError}</Alert>}
+          </div>
           {docs.error && <Alert tone="danger">{docs.error}</Alert>}
           {docs.loading && !docs.data ? (
             <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
@@ -294,6 +339,7 @@ export default function PlaygroundPage() {
                           return n;
                         })
                       }
+                      disabled={running || loadingIds}
                       aria-pressed={isSel}
                     >
                       <img
