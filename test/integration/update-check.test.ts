@@ -10,6 +10,7 @@ it('reports the installed fork release and looks up only its published releases 
     if (url.startsWith('https://api.github.com/')) {
       urls.push(url);
       return Response.json([
+        { tag_name: 'v4.4.0-learning-v2.6', draft: false, prerelease: true, published_at: '2026-11-30T10:00:00Z' },
         { tag_name: 'v4.4.0-learning-v2.7-rc.2', draft: false, prerelease: true, published_at: '2026-12-01T10:00:00Z' },
       ]);
     }

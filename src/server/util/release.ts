@@ -3,7 +3,7 @@ const REPOSITORY = 'BMWfan/paperless-ai-learning';
 const API = `https://api.github.com/repos/${REPOSITORY}/releases`;
 const CACHE_MS = 6 * 3600_000;
 
-type Version = { name: string; parts: number[]; preview: boolean };
+type Version = { name: string; parts: number[]; preview: boolean; legacyLearning?: boolean };
 
 /**
  * Supported release tags: X.Y.Z, X.Y.Z-{alpha,beta,rc}.N, and the fork's
@@ -18,7 +18,7 @@ function parseVersion(value: unknown): Version | null {
   const [, major, minor, patch, phase, seq, learningMajor, learningMinor, candidate] = match;
   const base = [Number(major), Number(minor), Number(patch)];
   if (learningMajor !== undefined) {
-    return { name, parts: [...base, 4, Number(learningMajor), Number(learningMinor), candidate === undefined ? 1 : 0, Number(candidate ?? 0)], preview: true };
+    return { name, parts: [...base, 4, Number(learningMajor), Number(learningMinor), candidate === undefined ? 1 : 0, Number(candidate ?? 0)], preview: candidate !== undefined, legacyLearning: candidate === undefined };
   }
   if (phase) {
     return { name, parts: [...base, phase === 'alpha' ? 0 : phase === 'beta' ? 1 : 2, Number(seq)], preview: true };
@@ -49,6 +49,7 @@ export function installedReleaseVersion(tag: string | undefined, sourceVersion: 
 interface Candidate {
   version: Version;
   url: string;
+  prerelease: boolean;
 }
 
 function readCandidate(value: unknown, preview: boolean): Candidate | null {
@@ -60,7 +61,7 @@ function readCandidate(value: unknown, preview: boolean): Candidate | null {
   const version = parseVersion(release.tag_name);
   if (!version || (!preview && (version.preview || release.prerelease))) return null;
   // Build our own canonical URL instead of trusting arbitrary response links.
-  return { version, url: `https://github.com/${REPOSITORY}/releases/tag/${String(release.tag_name)}` };
+  return { version, url: `https://github.com/${REPOSITORY}/releases/tag/${String(release.tag_name)}`, prerelease: release.prerelease };
 }
 
 export interface UpdateInfo {
@@ -73,15 +74,29 @@ export interface UpdateInfo {
 /** Stable uses GitHub's latest non-prerelease endpoint; preview sees published previews too. */
 export function createUpdateChecker(current: string, fetchJson: (url: string) => Promise<unknown>, now = Date.now): () => Promise<UpdateInfo> {
   const installed = parseVersion(current);
-  const preview = installed?.preview === true;
   let cache: { at: number; info: UpdateInfo } | null = null;
   let pending: Promise<UpdateInfo> | null = null;
   const refresh = async (): Promise<UpdateInfo> => {
     let candidate: Candidate | null = null;
     if (installed) {
       try {
-        const response = await fetchJson(preview ? `${API}?per_page=100` : `${API}/latest`);
-        const releases = preview ? (Array.isArray(response) ? response : []) : [response];
+        let preview = installed.preview;
+        let releases: unknown[] = [];
+        // Historical non-RC Learning tags were sometimes published as previews. The tag alone
+        // is ambiguous: opt into previews only if the matching published release confirms it.
+        if (preview || installed.legacyLearning) {
+          try {
+            const response = await fetchJson(`${API}?per_page=100`);
+            releases = Array.isArray(response) ? response : [];
+          } catch {
+            // Fail closed to the stable channel when the historical release cannot be verified.
+          }
+          if (installed.legacyLearning) {
+            const matches = releases.map((r) => readCandidate(r, true)).filter((r) => r?.version.name === installed.name);
+            preview = matches.length > 0 && matches.every((r) => r?.prerelease === true);
+          }
+        }
+        if (!preview) releases = [await fetchJson(`${API}/latest`)];
         for (const release of releases) {
           const next = readCandidate(release, preview);
           if (next && (!candidate || compareParsed(next.version, candidate.version) > 0)) candidate = next;

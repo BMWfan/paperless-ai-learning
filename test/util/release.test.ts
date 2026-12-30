@@ -20,10 +20,22 @@ describe('fork update check', () => {
   });
 
   it('ignores a preview if the stable endpoint were to return one', async () => {
-    for (const candidate of [release('v4.5.0-learning-v2.7', true), release('v4.5.0', true), release('v4.5.0', false, true), release('v4.5.0-learning-v2.7')]) {
+    for (const candidate of [release('v4.5.0-learning-v2.7', true), release('v4.5.0', true), release('v4.5.0', false, true), release('v4.5.0-learning-v2.7-rc.1')]) {
       const result = await createUpdateChecker('4.4.0', async () => candidate)();
       expect(result).toMatchObject({ latest: null, url: null, updateAvailable: false });
     }
+  });
+
+  it('accepts stable Learning releases and does not opt a stable Learning installation into RCs', async () => {
+    const latest = release('v4.4.0-learning-v2.9');
+    const fetchJson = vi.fn(async (url: string) => url.endsWith('/latest') ? latest : [
+      release('v4.4.0-learning-v2.8'), release('v4.4.0-learning-v2.10-rc.1', true), latest,
+    ]);
+    expect(await createUpdateChecker('4.4.0-learning-v2.8', fetchJson)()).toMatchObject({ latest: '4.4.0-learning-v2.9', updateAvailable: true });
+    expect(fetchJson).toHaveBeenCalledWith(api + '/latest');
+    expect(await createUpdateChecker('4.4.0', async () => latest)()).toMatchObject({ latest: '4.4.0-learning-v2.9', updateAvailable: true });
+    // Unknown or missing release metadata cannot opt an installed Learning tag into previews.
+    expect(await createUpdateChecker('4.4.0-learning-v2.8', async (url) => url.endsWith('/latest') ? latest : [release('v9.0.0-rc.1', true)])()).toMatchObject({ latest: '4.4.0-learning-v2.9' });
   });
 
   it('orders fork learning versions numerically including release candidates', async () => {
@@ -55,7 +67,7 @@ describe('fork update check', () => {
 
   it('never signals an update for an older or equal version', async () => {
     for (const tag of ['v4.4.0', 'v4.3.0', 'v4.4.0-learning-v2.5']) {
-      const result = await createUpdateChecker('4.4.0-learning-v2.6', async () => [release(tag, tag.includes('learning'))])();
+      const result = await createUpdateChecker('4.4.0-learning-v2.6', async () => [release('v4.4.0-learning-v2.6', true), release(tag, tag.includes('learning'))])();
       expect(result.updateAvailable).toBe(false);
     }
     const result = await createUpdateChecker('4.4.0', async () => release('v4.4.0'))();
