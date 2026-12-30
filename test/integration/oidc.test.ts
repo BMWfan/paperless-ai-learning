@@ -146,6 +146,23 @@ describe('single sign-on (OIDC)', () => {
     // linking needs a signed-in user
     expect(location(await hh.inject({ method: 'GET', url: '/api/auth/oidc/login?link=1' }))).toBe('/login');
 
+    // A Bearer session may authenticate API calls but must not start a browser-link flow.
+    const bearer = cookie.slice(cookie.indexOf('=') + 1);
+    expect(location(await hh.inject({ method: 'GET', url: '/api/auth/oidc/login?link=1', headers: { authorization: `Bearer ${bearer}` } }))).toBe('/login');
+    for (const callbackCookie of ['', cookie]) {
+      const started = await hh.inject({ method: 'GET', url: '/api/auth/oidc/login?link=1', headers: { cookie: second } });
+      const atProvider = await fetch(started.headers.location as string, { redirect: 'manual' });
+      const back = new URL(atProvider.headers.get('location')!);
+      const done = await hh.inject({ method: 'GET', url: back.pathname + back.search, headers: { cookie: [cookieOf(started, OIDC_FLOW_COOKIE), callbackCookie].filter(Boolean).join('; ') } });
+      expect(location(done)).toMatch(/sso_error=Sign%20in%20to%20Paperless-AI%20in%20this%20browser/);
+      expect(hh.ctx.repos.users.byUsername('second')!.oidc_subject).toBeNull();
+    }
+
+    // Do not silently replace an already linked identity.
+    provider.user = { sub: 'other-subject', claims: { preferred_username: 'other' } };
+    expect(location((await sso(hh, { cookie, link: true })).done)).toMatch(/sso_error=This%20account%20is%20linked%20with%20another%20sign-in/);
+    expect(hh.ctx.repos.users.byUsername(TEST_USER)!.oidc_subject).toBe('sub-erika');
+
     // unlinking works while the password login is on
     expect((await hh.inject({ method: 'POST', url: '/api/account/sso/unlink', headers: { cookie } })).json()).toEqual({ ok: true });
     expect(hh.ctx.repos.users.byUsername(TEST_USER)!.oidc_subject).toBeNull();
