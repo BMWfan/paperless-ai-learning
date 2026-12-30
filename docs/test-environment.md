@@ -27,7 +27,7 @@ PaddleOCR test remains optional and requires its separate model files.
 ## Disposable native counterpart
 
 `docker-compose.test.yml` uses its own project **paperless-ai-v4-e2e**,
-PostgreSQL 16.6, Redis 8.12.2, the unchanged official Paperless-ngx **3.5.1** image,
+PostgreSQL 16.16, Redis 8.12.2, the unchanged official Paperless-ngx **3.5.1** image,
 and the fork's current Dockerfile. The network is internal; no external LLM is
 configured. Runtime limits keep the services within a compact 8-GB memory
 budget; this does not establish an 8-GB disk requirement. Docker must have space
@@ -165,7 +165,7 @@ major migration qualifies every target. Historical Node/Ollama Dockerfiles
 retain their recorded versions; reproduce at the original commit. Dependabot
 filters only version-update types for these exact image names; this is not
 a waiver of security review. Docker security alert availability is not assumed.
-Patch/minor updates to current images remain eligible for qualification.
+Patch/minor updates to current images remain eligible for qualification. PG16 patch maintenance keeps the existing major/mount; the live guard verifies the exact server version from both ngx and PostgreSQL. PDFium remains optional; the real WASM renderer is tested with a small synthetic two-page PDF without model weights.
 
 The current official ngx fixtures bundle a newer PostgreSQL/Valkey combination
 than this counterpart. PostgreSQL 19 is beyond that bundled baseline and a
@@ -192,7 +192,7 @@ explicitly bounded experiment, not part of this native protocol fixture.
 GitHub Actions execute their own JavaScript runtime independently of the app's
 Node version. Validation actions now use Node24-based releases: checkout7,
 setup-node7, setup-python7, upload-artifact7, download-artifact8 and Docker
-setup/login4/build-push7. The manual policy path uses github-script8. App tests
+setup/login4/build-push7. The manual policy path uses github-script v9.0.0 pinned to `3a2844b7e9c422d3c10d287c895573f7108da1b3`. App tests
 and builds still explicitly use Node22. GitHub-hosted runners support the new
 action runtime; self-hosted runners would need compatible runner versions.
 
@@ -201,7 +201,7 @@ workflow_run contexts; these workflows use neither trigger. setup-node7's ESM
 change does not change our selected app runtime or introduce registry auth.
 Artifact uploads keep the default archive format/names; download-artifact8
 fails on digest mismatch instead of merely warning. This is intentional.
-The manual github-script action still loads local CommonJS policy modules.
+The manual github-script action still loads local CommonJS policy modules. Both exact v9 workflow script blocks were exercised offline against a synthetic loopback GitHub API and mocked registry responses; disabled publication, absent exact CI, existing image tag and registry authentication failure reject. No live dispatch or registry access.
 No workflow trigger, permission, publication gate or legacy model guard changes.
 The stale-bot action now uses the reviewed v11 commit; its issue-only opt-in schedule and permissions remain unchanged. Qualify against synthetic mocked issues without dispatching the live schedule.
 Manual-only legacy experiments and publication are statically checked, never
