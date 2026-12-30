@@ -227,6 +227,27 @@ export const documentRoutes =
       },
     );
 
+    // Exact, ordered playground selection. Resolve only through the current native archive.
+    app.get(
+      '/api/playground/documents/by-id',
+      { schema: { querystring: z.object({ ids: z.string().min(1).max(1024)
+        .regex(/^\s*[1-9]\d*(?:[\s,]+[1-9]\d*)*\s*$/)
+        .transform((value) => value.trim().split(/[\s,]+/).map(Number))
+        .refine((ids) => ids.length <= 48 && ids.every(Number.isSafeInteger), 'Supply at most 48 positive document IDs')
+        .transform((ids) => [...new Set(ids)]) }).strict() } },
+      async (req, reply) => {
+        const ids = req.query.ids;
+        const client = ctx.paperless();
+        const result = await client.searchDocuments({ filters: { id__in: ids.join(',') }, pageSize: ids.length });
+        if (ctx.paperless() !== client) return reply.code(409).send({ error: 'The Paperless connection changed. Retry the selection.' });
+        const byId = new Map(result.results.map((doc) => [doc.id, doc]));
+        if (result.count !== ids.length || result.results.length !== ids.length || byId.size !== ids.length || ids.some((id) => !byId.has(id))) {
+          return reply.code(404).send({ error: 'One or more requested documents are unavailable in the current archive. No partial selection was returned.' });
+        }
+        return ids.map((id) => summary(byId.get(id)!));
+      },
+    );
+
     // ---------------------------------------------------------------- document chat
 
     app.post(
