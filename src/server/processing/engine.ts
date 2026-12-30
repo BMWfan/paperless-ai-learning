@@ -38,6 +38,8 @@ const NO_TEXT_AFTER_OCR = 'No text found, not even with OCR';
 
 interface Job extends EnqueueOptions {
   documentId: number;
+  /** Once a forced OCR read completed, resume analysis of that version without repeating OCR. */
+  ocrHandledVersion?: string | null;
 }
 
 /** `deferred`: a temporary service pause; the document goes back into the queue. */
@@ -421,12 +423,14 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       let content = doc.content ?? '';
       let ocrTried = false;
       let ocrError: string | null = null;
-      if (this.ocr && (job.ocr || this.ocr.autoNeeded(doc))) {
+      if (this.ocr && ((job.ocr && job.ocrHandledVersion !== (doc.modified ?? null)) || this.ocr.autoNeeded(doc))) {
         // OCR first, so the AI sees the text it produces.
         ocrTried = true;
         if (info) info.stage = 'ocr';
+        let ocrWriteStarted = false;
         try {
           const read = await this.ocr.read(doc, {
+            onBeforeWrite: () => { ocrWriteStarted = true; },
             onProgress: (page, pages) => {
               if (info) info.stage = `ocr ${page}/${pages}`;
             },
@@ -434,7 +438,15 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
           // A worse OCR text (e.g. of handwriting) does not replace a usable Paperless text for the AI either.
           if (read.better && read.text.trim().length >= 10) content = read.text;
           doc = read.doc;
+          job.ocrHandledVersion = doc.modified ?? null;
         } catch (err) {
+          // An ambiguous native write must never be silently repeated or followed by analysis
+          // of the stale pre-write document. A pre-write outage retains its typed error.
+          if (ocrWriteStarted) {
+            saving = true;
+            throw err;
+          }
+          if (unreachableService(err)) throw err;
           // The Paperless text (if any) is still worth an analysis.
           ocrError = describeError(err);
           log.warn(`OCR of document ${documentId} failed – continuing with the text from Paperless: ${ocrError}`);
@@ -486,7 +498,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       );
       return 'processed';
     } catch (err) {
-      if (err instanceof AiError && err.rateLimited) {
+      if (!saving && err instanceof AiError && err.rateLimited) {
         const pause = this.startCooldown('rate_limit', err.info.retryAfterMs);
         log.warn(`The AI provider rate-limited the request for document ${documentId} – pausing processing for ${Math.round(pause / 1000)}s`);
         return 'deferred';
