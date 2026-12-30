@@ -117,8 +117,12 @@ export async function authenticate(ctx: AppContext, req: FastifyRequest): Promis
   return null;
 }
 
+/** Forwarded HTTPS only upgrades cookie security; it is not trusted for authentication or redirects. */
 export function isSecureRequest(req: FastifyRequest): boolean {
-  return req.protocol === 'https';
+  if (req.protocol === 'https') return true;
+  const forwarded = req.headers['x-forwarded-proto'];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim().toLowerCase();
+  return first === 'https';
 }
 
 export function setSessionCookie(reply: FastifyReply, req: FastifyRequest, token: string, hours: number): void {

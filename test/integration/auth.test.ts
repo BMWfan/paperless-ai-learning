@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SESSION_COOKIE, issueSession } from '../../src/server/auth.js';
 import { parseTrustProxy } from '../../src/server/http/app.js';
-import { createHarness, TEST_PASSWORD, TEST_USER, type Harness } from '../helpers/appHarness.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHarness, makeTempDir, TEST_PASSWORD, TEST_USER, type Harness } from '../helpers/appHarness.js';
 
 let h: Harness;
 let cookie: string;
@@ -204,5 +206,47 @@ describe('public routes and HTTP basics', () => {
   it('validates request bodies', async () => {
     const res = await h.inject({ method: 'POST', url: '/api/processing/documents', headers: h.apiKeyHeaders(), payload: { ids: [] } });
     expect(res.statusCode).toBe(400);
+  });
+});
+
+
+describe('browser sign-in and UI protection', () => {
+  it('blocks cross-origin sign-in preflight and cross-site password posts while leaving API-key CORS unchanged', async () => {
+    const preflight = await h.inject({ method: 'OPTIONS', url: '/api/auth/login', headers: { origin: 'https://other.invalid' } });
+    expect(preflight.statusCode).toBe(403);
+    expect(preflight.headers['access-control-allow-origin']).toBeUndefined();
+    const login = await h.inject({ method: 'POST', url: '/api/auth/login', headers: { 'sec-fetch-site': 'cross-site', origin: 'https://other.invalid' }, payload: { username: TEST_USER, password: TEST_PASSWORD } });
+    expect(login.statusCode).toBe(403);
+    expect(login.headers['access-control-allow-origin']).toBeUndefined();
+    expect((await h.inject({ method: 'OPTIONS', url: '/api/dashboard', headers: { origin: 'https://other.invalid' } })).statusCode).toBe(204);
+  });
+
+  it('marks cookies secure behind TLS termination and preserves direct HTTP login', async () => {
+    const other = await createHarness();
+    try {
+      await other.login();
+      const login = (headers: Record<string, string> = {}) =>
+        other.inject({ method: 'POST', url: '/api/auth/login', headers, payload: { username: TEST_USER, password: TEST_PASSWORD } });
+      expect((await login()).cookies.find((c) => c.name === SESSION_COOKIE)?.secure).toBeFalsy();
+      expect((await login({ 'x-forwarded-proto': 'https' })).cookies.find((c) => c.name === SESSION_COOKIE)?.secure).toBe(true);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('applies the same CSP to /index.html and SPA routes', async () => {
+    const dir = makeTempDir();
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><title>Paperless-AI</title>');
+    const ui = await createHarness({ staticDir: dir });
+    try {
+      for (const url of ['/', '/documents', '/index.html']) {
+        const res = await ui.app.inject({ method: 'GET', url });
+        expect(res.statusCode, url).toBe(200);
+        expect(String(res.headers['content-security-policy']), url).toContain("frame-ancestors 'self'");
+      }
+    } finally {
+      await ui.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

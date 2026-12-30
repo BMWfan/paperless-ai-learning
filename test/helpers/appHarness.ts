@@ -35,6 +35,7 @@ export interface HarnessOptions {
   configured?: boolean;
   memoryDb?: boolean;
   env?: Record<string, string | undefined>;
+  staticDir?: string;
 }
 
 export interface Harness {
@@ -103,7 +104,7 @@ export async function createHarness(opts: HarnessOptions = {}): Promise<Harness>
   const engine = new ProcessingEngine(ctx, ocr);
   const rag = new RagService(ctx);
   ocr.onTextChanged = (id) => rag.invalidate(id);
-  const app = await buildApp({ ctx, engine, rag, ocr });
+  const app = await buildApp({ ctx, engine, rag, ocr }, { staticDir: opts.staticDir });
   await app.ready();
 
   let cookie: string | null = null;
