@@ -119,7 +119,8 @@ export async function createHarness(opts: HarnessOptions = {}): Promise<Harness>
     paperless,
     llm,
     dataDir,
-    inject: (o) => app.inject(o),
+    // Simulate the same-app header in normal integration calls. Raw app.inject tests the boundary.
+    inject: (o) => app.inject({ ...o, headers: { 'x-requested-with': 'Paperless-AI', ...o.headers } }),
     async login(username = TEST_USER, password = TEST_PASSWORD) {
       if (cookie && username === TEST_USER && password === TEST_PASSWORD) return cookie;
       if (!ctx.repos.users.byUsername(username)) ctx.repos.users.create(username, await hashPassword(password));

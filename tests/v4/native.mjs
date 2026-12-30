@@ -14,7 +14,7 @@ async function request(base, path, headers, body, method = body === undefined ? 
   assert.equal(response.status, expected, `${method} ${path}: unexpected HTTP status`);
   return response.json();
 }
-const ai = (path, body, headers = aiHeaders, status = 200) => request(fixture.aiUrl, path, headers, body, undefined, status);
+const ai = (path, body, headers = aiHeaders, status = 200) => request(fixture.aiUrl, path, { 'X-Requested-With': 'Paperless-AI', ...headers }, body, undefined, status);
 const pl = (path, body, method, status = 200) => request(fixture.paperlessUrl + '/api', path, plHeaders, body, method, status);
 const pause = () => new Promise(resolve => setTimeout(resolve, 1000));
 async function waitFor(operation, description, limit = 180) {

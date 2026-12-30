@@ -167,6 +167,13 @@ export async function buildApp(services: Services, opts: AppOptions = {}): Promi
     const url = req.routeOptions.url ?? '';
     let level: AuthLevel = req.routeOptions.config?.auth ?? (url.startsWith('/api/') || url.startsWith('/chat/') ? 'user' : 'public');
     req.principal = await authenticate(ctx, req);
+    // Cookie authentication is ambient browser authority. Require a same-app marker on mutations.
+    // Check the *verified* credential source, not presence of an arbitrary Authorization header.
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.principal?.kind === 'user' && req.principal.via === 'cookie') {
+      if (isFromOtherSite(req) || req.headers['x-requested-with'] !== 'Paperless-AI') {
+        return reply.code(403).send({ error: 'This request came from another page – open Paperless-AI itself to do this', code: 'cross_site' });
+      }
+    }
     if (level === 'public') return;
     if (level === 'setup') {
       // Open only on a fresh installation (nobody could log in yet); afterwards a logged-in user is

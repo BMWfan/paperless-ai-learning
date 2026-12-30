@@ -11,7 +11,7 @@ import type { UserRow } from './db/repos.js';
 export const SESSION_COOKIE = 'paperless_ai_session';
 const BCRYPT_ROUNDS = 12;
 
-export type Principal = { kind: 'user'; userId: number; username: string } | { kind: 'apiKey' };
+export type Principal = { kind: 'user'; userId: number; username: string; via?: 'cookie' | 'bearer' } | { kind: 'apiKey' };
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -110,10 +110,13 @@ export async function authenticate(ctx: AppContext, req: FastifyRequest): Promis
     const token = auth.slice(7).trim();
     if (apiKeyMatches(ctx, token)) return { kind: 'apiKey' };
     const p = await verifySession(ctx, token);
-    if (p) return p;
+    if (p?.kind === 'user') return { ...p, via: 'bearer' };
   }
   const cookie = req.cookies?.[SESSION_COOKIE];
-  if (cookie) return verifySession(ctx, cookie);
+  if (cookie) {
+    const p = await verifySession(ctx, cookie);
+    if (p?.kind === 'user') return { ...p, via: 'cookie' };
+  }
   return null;
 }
 
