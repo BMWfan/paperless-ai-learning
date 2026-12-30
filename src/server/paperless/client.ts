@@ -8,6 +8,7 @@
  */
 import { HttpError, request, type RequestOptions, trimSlash } from '../util/http.js';
 import { logger } from '../logger.js';
+import { cleanSelectOptions } from './selectOptions.js';
 import type {
   Paginated,
   PaperlessConnectionInfo,
@@ -288,8 +289,14 @@ export class PaperlessClient {
     return this.listAll<PaperlessDocumentType>('/document_types/', { ordering: 'name' }, 1000);
   }
 
-  customFields(): Promise<PaperlessCustomField[]> {
-    return this.listAll<PaperlessCustomField>('/custom_fields/', {}, 1000);
+  async customFields(): Promise<PaperlessCustomField[]> {
+    const fields = await this.listAll<PaperlessCustomField>('/custom_fields/', {}, 1000);
+    // Paperless-ngx can return malformed select_options on non-select and legacy fields.
+    return fields.map((f) =>
+      f.extra_data && 'select_options' in f.extra_data
+        ? { ...f, extra_data: { ...f.extra_data, select_options: cleanSelectOptions(f.extra_data.select_options) } }
+        : f,
+    );
   }
 
   storagePaths(): Promise<PaperlessStoragePath[]> {
