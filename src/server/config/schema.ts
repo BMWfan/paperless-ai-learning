@@ -15,6 +15,18 @@ import { OCR_DEVICES, OCR_LANGUAGES, OCR_MODEL_SIZES, OCR_MODEL_VERSIONS, OCR_MO
 
 const str = (def = '') => z.string().trim().default(def);
 
+/** An explicit embedding endpoint must not contain credentials or request-specific parameters. */
+const embeddingUrl = z.string().trim().max(2048).refine((value) => {
+  if (!value) return true;
+  if (!/^https?:\/\//i.test(value) || /[?#\\\s]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}, 'Use an HTTP(S) base URL without credentials, query or fragment').transform((value) => value ? new URL(value).href.replace(/\/+$/, '') : '').prefault('');
+
 function isJsonObjectOrEmpty(value: string): boolean {
   if (!value) return true;
   try {
@@ -273,9 +285,19 @@ export const configSchema = z.object({
   rag: z
     .object({
       enabled: bool(true),
+      /** Explicit chat provider; processing configuration stays unchanged. */
+      chatProvider: z.enum(['processing', ...AI_PROVIDERS]).default('processing'),
+      chatModel: z.string().trim().max(200).default(''),
+      /** 0 inherits the processing model's configured token window. */
+      chatTokenLimit: z.coerce.number().int().min(0).max(10_000_000).refine((v) => v === 0 || v >= 1024, 'Use 0 or at least 1024 tokens').default(0),
+      chatInstructions: z.string().trim().max(2000).default(''),
       embeddingProvider: z.enum(EMBEDDING_PROVIDERS).default('local'),
       /** Empty = provider default. */
       embeddingModel: str(),
+      /** Opt in, so an absent/invalid separate endpoint cannot silently select the chat server. */
+      embeddingSeparate: bool(false),
+      embeddingUrl,
+      embeddingApiKey: str(),
       /**
        * Prompts in front of questions / passages when embedding ({query}, {text}, {title}). Empty =
        * automatic for the model. Not trimmed: a prefix such as "query: " needs its space.
@@ -380,6 +402,7 @@ export const SECRET_PATHS = [
   'ai.anthropic.apiKey',
   'ai.custom.apiKey',
   'ai.azure.apiKey',
+  'rag.embeddingApiKey',
   'security.apiKey',
   'security.jwtSecret',
   'auth.oidc.clientSecret',

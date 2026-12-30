@@ -8,6 +8,18 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 def workflow(name):
     return yaml.load((ROOT / '.github/workflows' / name).read_text(), Loader=yaml.BaseLoader)
 
+# Only immutable refs with separately reviewed action identity/runtime qualify.
+REVIEWED_ACTION_MAJORS = {
+    ('actions/github-script', '3a2844b7e9c422d3c10d287c895573f7108da1b3'): 9,  # v9.0.0
+}
+
+def action_major(action, ref):
+    if ref.startswith('v'):
+        return int(ref[1:].split('.')[0])
+    if (action, ref) in REVIEWED_ACTION_MAJORS:
+        return REVIEWED_ACTION_MAJORS[(action, ref)]
+    raise ValueError(f'Unreviewed action ref: {action}@{ref}')
+
 class WorkflowPolicy(unittest.TestCase):
     def test_validation_action_runtimes_and_app_version(self):
         # Node20 action majors cause warnings even when app tests use Node22.
@@ -24,14 +36,26 @@ class WorkflowPolicy(unittest.TestCase):
                 for step in job.get('steps', []):
                     action, _, ref = step.get('uses', '').partition('@')
                     if action in minimum:
-                        self.assertTrue(ref.startswith('v'), (path.name, action, ref))
-                        self.assertGreaterEqual(int(ref[1:].split('.')[0]), minimum[action], (path.name, action))
+                        self.assertGreaterEqual(action_major(action, ref), minimum[action], (path.name, action, ref))
                     if action == 'actions/setup-node':
                         self.assertEqual(str(step['with']['node-version']).split('.')[0], '22')
                     if action == 'actions/upload-artifact':
                         self.assertNotEqual(step.get('with', {}).get('archive'), 'false')
                     if action == 'actions/download-artifact':
                         self.assertNotIn(step.get('with', {}).get('digest-mismatch', 'error'), ['ignore', 'warn', 'info'])
+
+    def test_reviewed_github_script_pin_is_exact_and_unknown_shas_fail(self):
+        pin = '3a2844b7e9c422d3c10d287c895573f7108da1b3'
+        self.assertEqual(action_major('actions/github-script', pin), 9)
+        self.assertEqual(action_major('actions/checkout', 'v7.0.1'), 7)
+        with self.assertRaises(ValueError):
+            action_major('actions/github-script', '0' * 40)
+        with self.assertRaises(ValueError):
+            action_major('actions/checkout', pin)
+        doc = workflow('manualPush.yml')
+        refs = [step['uses'] for job in doc['jobs'].values() for step in job.get('steps', [])
+                if step.get('uses', '').startswith('actions/github-script@')]
+        self.assertEqual(refs, [f'actions/github-script@{pin}'] * 2)
 
     def test_node_fixture_major_and_dependency_update_scope(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()

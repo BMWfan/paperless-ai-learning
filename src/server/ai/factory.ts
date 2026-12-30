@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { AppConfig } from '../config/schema.js';
 import {
   DEFAULT_LOCAL_EMBEDDING_MODEL,
@@ -52,6 +53,23 @@ export function withModel(ai: AppConfig['ai'], model: string): AppConfig['ai'] {
     case 'azure':
       return { ...ai, azure: { ...ai.azure, deployment: model } };
   }
+}
+
+/** A chat may choose another already configured provider and model without touching processing or embeddings. */
+export function effectiveChatAi(cfg: AppConfig): AppConfig['ai'] {
+  const { chatProvider, chatModel, chatTokenLimit } = cfg.rag;
+  const ai = { ...cfg.ai, provider: chatProvider === 'processing' ? cfg.ai.provider : chatProvider, tokenLimit: chatTokenLimit || cfg.ai.tokenLimit };
+  if (chatModel && ai.provider === 'azure' && ai.azure.endpoint) {
+    // A fully qualified Azure endpoint takes precedence over the deployment argument.
+    // Never claim an overridden chat deployment while sending to the old one.
+    let parsed: URL;
+    try { parsed = new URL(ai.azure.endpoint); } catch { throw new AiError('Invalid Azure chat endpoint'); }
+    const match = /\/openai\/deployments\/([^/]+)\/?$/i.exec(parsed.pathname);
+    if (parsed.search || parsed.hash || match) {
+      throw new AiError('Use an Azure resource endpoint for a different chat deployment');
+    }
+  }
+  return chatModel ? withModel(ai, chatModel) : ai;
 }
 
 export function activeModel(ai: AppConfig['ai']): string {
@@ -172,29 +190,94 @@ export function embeddingSpec(cfg: AppConfig): EmbeddingSpec {
   }
 }
 
+/** Effective connection information; credentials are never part of a persistent embedding index key. */
+export function embeddingConnection(cfg: AppConfig): { baseUrl: string; apiKey: string; apiVersion?: string; keepAlive?: string; separate: boolean } | null {
+  const separate = cfg.rag.embeddingSeparate;
+  const connection = (url: string, key: string) => ({
+    baseUrl: separate ? cfg.rag.embeddingUrl : url,
+    apiKey: separate ? cfg.rag.embeddingApiKey : key,
+    separate,
+  });
+  switch (cfg.rag.embeddingProvider) {
+    case 'openai': return connection(OPENAI_BASE, cfg.ai.openai.apiKey);
+    case 'custom': return connection(cfg.ai.custom.baseUrl, cfg.ai.custom.apiKey);
+    case 'azure': return { ...connection(cfg.ai.azure.endpoint, cfg.ai.azure.apiKey), apiVersion: cfg.ai.azure.apiVersion };
+    case 'ollama': return { ...connection(cfg.ai.ollama.url, ''), keepAlive: cfg.ai.ollama.keepAlive };
+    default: return null;
+  }
+}
+
+/** Preserve legacy identities; separate identities use a collision-resistant, credential-free tuple. */
+export function embeddingIndexBase(cfg: AppConfig): string {
+  const { provider, model } = embeddingSpec(cfg);
+  const connection = embeddingConnection(cfg);
+  if (connection?.separate) {
+    // Don't persist/log the endpoint's full path. Only the vector-space identity is needed here.
+    const hash = createHash('sha256').update(JSON.stringify([provider, model, connection.baseUrl])).digest('hex');
+    return `separate:${hash}`;
+  }
+  const host = provider === 'openai' ? '' : connection?.baseUrl ?? '';
+  return `${provider}:${model}@${host}`;
+}
+
+/** Error bodies are provider-controlled; never surface echoes of private passages or credentials. */
+function protectSeparateEmbedder(client: EmbeddingClient): EmbeddingClient {
+  return {
+    id: 'separate embeddings',
+    async embed(texts, kind, signal) {
+      try {
+        return await client.embed(texts, kind, signal);
+      } catch (err) {
+        if (signal?.aborted) throw signal.reason;
+        if (err instanceof AiError) {
+          const { status, rateLimited, unavailable, retryAfterMs } = err.info;
+          const hint = status === 401 || status === 403 ? ' (check the dedicated API key)'
+            : status === 404 ? ' (check the embedding endpoint and model)'
+            : status === 429 ? (rateLimited ? ' (rate limit)' : ' (quota exhausted)')
+            : status && status >= 300 && status < 400 ? ' (redirect refused)' : '';
+          const message = status ? `Separate embedding request failed with HTTP ${status}${hint}` : 'Separate embedding request failed';
+          throw new AiError(message, err.retryable, { status, rateLimited, unavailable, retryAfterMs });
+        }
+        throw new AiError('Separate embedding request failed');
+      }
+    },
+    dispose: client.dispose ? () => client.dispose!() : undefined,
+  };
+}
+
 /**
  * Create the embedding client for remote providers. Local embeddings are
  * handled by LocalEmbedder (worker thread) and created by the RAG module.
  */
 export function createRemoteEmbeddingClient(cfg: AppConfig): EmbeddingClient | null {
   const spec = embeddingSpec(cfg);
+  const connection = embeddingConnection(cfg);
+  if (!connection) return null;
+  const { baseUrl, apiKey, apiVersion, keepAlive, separate } = connection;
+  // Do not redirect credentials or document text to a different endpoint.
+  const redirect: RequestInit['redirect'] | undefined = separate ? 'manual' : undefined;
+  const protect = (client: EmbeddingClient) => separate ? protectSeparateEmbedder(client) : client;
+  if (separate && !baseUrl) throw new AiError('Separate embedding server URL is missing (RAG settings)');
   switch (spec.provider) {
     case 'openai':
-      if (!cfg.ai.openai.apiKey) throw new AiError('OpenAI embeddings need an OpenAI API key (AI settings)');
-      return new OpenAiEmbeddingClient({ baseUrl: OPENAI_BASE, apiKey: cfg.ai.openai.apiKey, model: spec.model });
+      if (!apiKey) throw new AiError(separate ? 'Separate OpenAI embeddings need their own API key (RAG settings)' : 'OpenAI embeddings need an OpenAI API key (AI settings)');
+      return protect(new OpenAiEmbeddingClient({ baseUrl, apiKey, model: spec.model, redirect }));
     case 'custom':
-      if (!cfg.ai.custom.baseUrl) throw new AiError('Custom embeddings need the custom provider base URL');
-      return new OpenAiEmbeddingClient({ baseUrl: cfg.ai.custom.baseUrl, apiKey: cfg.ai.custom.apiKey, model: spec.model });
+      if (!baseUrl) throw new AiError('Custom embeddings need the custom provider base URL');
+      return protect(new OpenAiEmbeddingClient({ baseUrl, apiKey, model: spec.model, redirect }));
     case 'azure':
       if (!spec.model) throw new AiError('Azure embeddings need the name of an embedding deployment (RAG settings → model)');
-      return new OpenAiEmbeddingClient({
-        baseUrl: azureDeploymentUrl(cfg.ai.azure.endpoint, spec.model),
-        apiKey: cfg.ai.azure.apiKey,
+      if (!baseUrl || (separate && !apiKey)) throw new AiError('Azure embeddings need an endpoint and API key');
+      if (separate && /\/openai\/deployments(?:\/|$)/i.test(new URL(baseUrl).pathname)) throw new AiError('Use the Azure resource endpoint, not a deployment URL (RAG settings)');
+      return protect(new OpenAiEmbeddingClient({
+        baseUrl: azureDeploymentUrl(baseUrl, spec.model),
+        apiKey,
         model: spec.model,
-        azure: { apiVersion: cfg.ai.azure.apiVersion },
-      });
+        azure: { apiVersion: apiVersion ?? cfg.ai.azure.apiVersion },
+        redirect,
+      }));
     case 'ollama':
-      return new OllamaEmbeddingClient({ baseUrl: cfg.ai.ollama.url, model: spec.model, keepAlive: cfg.ai.ollama.keepAlive || undefined });
+      return protect(new OllamaEmbeddingClient({ baseUrl, model: spec.model, apiKey, keepAlive: keepAlive || undefined, redirect }));
     default:
       return null;
   }
