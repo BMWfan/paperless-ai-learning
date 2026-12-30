@@ -312,6 +312,12 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
     return this.queue.length;
   }
 
+  /** Documents likely to be processed soon; let an outage/paused queue remain searchable. */
+  pendingDocuments(): Set<number> {
+    const waiting = this.paused || this.stopped || this.cooldownUntil > Date.now() ? [] : [...this.queued];
+    return new Set([...waiting, ...this.active.keys()]);
+  }
+
   private pump(): void {
     if (this.paused || this.stopped) return;
     const wait = this.cooldownUntil - Date.now();

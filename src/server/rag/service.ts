@@ -82,6 +82,8 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   private cron: Cron | null = null;
   private stopped = false;
   private pendingResync = false;
+  /** Pending analysis documents can be indexed after the AI has supplied final metadata. */
+  pendingProcessing: () => ReadonlySet<number> = () => new Set();
 
   constructor(private readonly ctx: AppContext) {
     super();
@@ -388,8 +390,15 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     const indexed = this.store.indexedDocuments();
     const present = new Set<number>();
     const toUpdate: Omit<RagDocumentMeta, 'contentHash'>[] = [];
+    const waiting = full ? new Set<number>() : this.pendingProcessing();
+    let deferred = 0;
     for (const d of docs) {
       present.add(d.id);
+      // Do not remove old indexed passages, just skip duplicate embedding work while processing is active.
+      if (waiting.has(d.id)) {
+        deferred++;
+        continue;
+      }
       const m = describe(d);
       const prev = indexed.get(d.id);
       if (full || !prev || prev.modified !== m.modified || prev.meta !== metaLine(m)) toUpdate.push(m);
@@ -428,6 +437,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
 
     const reindexed = toUpdate.length - unchanged;
     if (reindexed || removed) log.info(`Index updated: ${reindexed} documents (re)indexed, ${removed} removed`);
+    if (deferred) log.debug(`${deferred} document(s) deferred until AI processing finishes`);
     await this.embedPending(signal);
     this.lastSyncAt = Date.now();
     this.ctx.repos.kv.set('rag_last_sync', this.lastSyncAt);

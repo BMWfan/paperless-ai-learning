@@ -269,6 +269,32 @@ describe('RAG with embeddings (hybrid search)', () => {
     });
   });
 
+  it('indexes a queued document after the AI gives it final metadata, but includes it during a full rebuild', async () => {
+    const restore = h.rag.pendingProcessing;
+    let waiting = new Set([9]);
+    h.rag.pendingProcessing = () => waiting;
+    try {
+      h.llm.clearRequests();
+      h.paperless.addDocument({ id: 9, title: 'scan_0001', content: 'Water bill from the city utilities for May.', created: '2024-05-31' });
+      await h.rag.sync();
+      expect(h.llm.embeddingRequests()).toHaveLength(0);
+      expect(h.rag.status().documents).toBe(4);
+      h.paperless.editDocument(9, { title: 'Water bill May' });
+      waiting = new Set();
+      await h.rag.sync();
+      const embedded = h.llm.embeddingRequests().flatMap((r) => r.body!.input as string[]);
+      expect(embedded.length).toBeGreaterThan(0);
+      expect(embedded.every((t) => t.includes('Water bill May'))).toBe(true);
+      waiting = new Set([9]);
+      await h.rag.sync({ full: true });
+      expect(h.rag.status().documents).toBe(5);
+    } finally {
+      h.rag.pendingProcessing = restore;
+      h.paperless.deleteDocument(9);
+      await h.rag.sync();
+    }
+  });
+
   it('retains existing embeddings when only the document modification timestamp changes', async () => {
     h.paperless.clearRequests();
     h.llm.clearRequests();

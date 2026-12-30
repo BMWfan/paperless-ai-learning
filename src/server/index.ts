@@ -30,6 +30,7 @@ async function main(): Promise<void> {
   const ocr = new OcrService(ctx);
   const engine = new ProcessingEngine(ctx, ocr);
   const rag = new RagService(ctx);
+  rag.pendingProcessing = () => engine.pendingDocuments();
   // Keep the search index fresh after documents were changed by the AI or got a new text from OCR.
   engine.on('idle', () => rag.requestSync());
   ocr.onTextChanged = (id) => rag.invalidate(id);
