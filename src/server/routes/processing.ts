@@ -150,15 +150,21 @@ export const processingRoutes =
       {
         schema: {
           description:
-            'Queue a document for AI processing. Call it from a Paperless-ngx workflow ("Webhook" action, trigger "Document Added") with the document URL ({doc_url}) or id.',
+            'Queue a document for AI processing. Call it from a Paperless-ngx workflow ("Webhook" action, trigger "Document Added") with the document URL ({{ doc_url }}; older versions: {doc_url}) or id.',
           body: webhookBody,
         },
       },
       async (req, reply) => {
         const b = req.body;
         const id = documentIdFrom(b.document_id) ?? documentIdFrom(b.id) ?? documentIdFrom(b.url) ?? documentIdFrom(b.doc_url);
-        if (!id)
+        if (!id) {
+          // Do not echo arbitrary webhook payloads to logs or responses.
+          const unreplaced = [b.url, b.doc_url, b.document_id, b.id].some(
+            (v) => typeof v === 'string' && /^\s*\{\{?\s*doc_url\s*\}\}?\s*$/.test(v),
+          );
+          if (unreplaced) throw badRequest('Document URL placeholder arrived unreplaced – write it as {{ doc_url }} in Paperless-ngx (older versions: {doc_url})');
           throw badRequest('Missing or invalid document reference: send {"url": "<document url>"} or {"document_id": 123}');
+        }
         if (!ctx.isConfigured()) return reply.code(409).send({ error: 'Paperless-AI is not configured yet' });
         const accepted = engine.enqueue(id, { source: 'webhook', prompt: b.prompt, force: b.force });
         log.info(`Webhook: document ${id} ${accepted ? 'queued' : 'already queued'}`);

@@ -11,7 +11,8 @@ import { NotConfiguredError } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
 import type { PaperlessDocument } from '../paperless/types.js';
 import { AiError } from '../ai/types.js';
-import { describeError } from '../util/http.js';
+import { describeError, HttpError } from '../util/http.js';
+import { PaperlessError } from '../paperless/client.js';
 import { logger } from '../logger.js';
 import type { OcrService } from '../ocr/service.js';
 import { analyzeContent } from './analyzer.js';
@@ -39,7 +40,7 @@ interface Job extends EnqueueOptions {
   documentId: number;
 }
 
-/** `deferred`: the AI provider rate-limited the request – the document goes back into the queue. */
+/** `deferred`: a temporary service pause; the document goes back into the queue. */
 export type JobOutcome = 'processed' | 'unchanged' | 'skipped' | 'failed' | 'deferred';
 
 /** First pause after a rate limit; doubles while the provider keeps refusing. */
@@ -47,6 +48,15 @@ const RATE_LIMIT_PAUSE_MS = 30_000;
 /** With a tag filter the scan does not see every document; deleted ones are looked for separately this often. */
 const PRUNE_INTERVAL_MS = 6 * 3_600_000;
 const MAX_RATE_LIMIT_PAUSE_MS = 15 * 60_000;
+
+/** Only temporary outages are deferred; permanent errors and our own timeout count as attempts. */
+export function unreachableService(err: unknown): { reason: 'ai_unavailable' | 'archive_unavailable'; retryAfterMs?: number } | null {
+  if (err instanceof AiError && err.unavailable) return { reason: 'ai_unavailable', retryAfterMs: err.info.retryAfterMs };
+  if (err instanceof PaperlessError && err.cause instanceof HttpError && err.cause.unreachable) {
+    return { reason: 'archive_unavailable', retryAfterMs: err.cause.retryAfterMs };
+  }
+  return null;
+}
 
 export function validateCron(expr: string): string | null {
   try {
@@ -74,6 +84,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
   private readonly modelsUsed = new Set<string | null>();
   /** Rate limited by the AI provider: no new analyses before this time. */
   private cooldownUntil = 0;
+  private pauseReason: ProcessingStatus['pauseReason'] = null;
   private cooldownTimer: NodeJS.Timeout | null = null;
   private rateLimitStreak = 0;
   private lastPruneAt = 0;
@@ -156,6 +167,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       nextScanAt: this.cron?.nextRun()?.getTime() ?? null,
       lastError: this.lastError,
       rateLimitedUntil: this.cooldownUntil > Date.now() ? this.cooldownUntil : null,
+      pauseReason: this.cooldownUntil > Date.now() ? this.pauseReason : null,
       lastProcessed: last ? { documentId: last.id, title: last.title, processedAt: last.processed_at ?? last.updated_at } : null,
       processedToday: this.ctx.repos.documents.processedSince(startOfDay.getTime()),
       counts: this.ctx.repos.documents.counts(),
@@ -378,6 +390,8 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
     const { documentId } = job;
     const repo = this.ctx.repos.documents;
     let doc: PaperlessDocument | undefined;
+    // Once the metadata plan begins, it may perform native writes. Do not silently repeat ambiguous writes.
+    let saving = false;
     try {
       if (!job.force) {
         const state = repo.get(documentId);
@@ -452,6 +466,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
         processing: rule?.processing,
         model: rule?.model,
       });
+      saving = true;
       if (info) info.stage = 'saving';
       const plan = await planAutomaticUpdate(this.ctx, doc, analysis.suggestion, processing);
       const updated = await applyPlannedUpdate(this.ctx, doc, plan, {
@@ -472,8 +487,14 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       return 'processed';
     } catch (err) {
       if (err instanceof AiError && err.rateLimited) {
-        const pause = this.startCooldown(err);
+        const pause = this.startCooldown('rate_limit', err.info.retryAfterMs);
         log.warn(`The AI provider rate-limited the request for document ${documentId} – pausing processing for ${Math.round(pause / 1000)}s`);
+        return 'deferred';
+      }
+      const outage = unreachableService(err);
+      if (!saving && outage) {
+        const pause = this.startCooldown(outage.reason, outage.retryAfterMs);
+        log.warn(`${outage.reason === 'ai_unavailable' ? 'AI provider' : 'Paperless-ngx'} unavailable – pausing processing for ${Math.round(pause / 1000)}s`);
         return 'deferred';
       }
       const reason = describeError(err);
@@ -484,11 +505,11 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
     }
   }
 
-  private startCooldown(err: AiError): number {
+  private startCooldown(reason: NonNullable<ProcessingStatus['pauseReason']>, retryAfter?: number): number {
+    this.pauseReason = reason;
     this.rateLimitStreak++;
     const backoff = RATE_LIMIT_PAUSE_MS * 2 ** (this.rateLimitStreak - 1);
     // A Retry-After of the provider wins (the HTTP layer already waited for short ones a few times).
-    const retryAfter = err.info.retryAfterMs;
     const pause = Math.min(retryAfter !== undefined ? Math.max(retryAfter, 1000 * 2 ** (this.rateLimitStreak - 1)) : backoff, MAX_RATE_LIMIT_PAUSE_MS);
     this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + pause);
     return pause;

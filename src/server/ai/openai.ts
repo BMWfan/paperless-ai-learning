@@ -478,6 +478,7 @@ export function wrapError(err: unknown): Error {
     return new AiError(`${err.message}${detail ? `: ${detail}` : ''}${hint}`, err.retryable && !quota, {
       status: err.status,
       rateLimited: err.status === 429 && !quota,
+      unavailable: err.unreachable && !quota,
       retryAfterMs: err.retryAfterMs,
     });
   }

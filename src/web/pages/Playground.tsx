@@ -20,7 +20,7 @@ function AutomaticRule({ documentId }: { documentId: number }) {
   if (!match.data) return null;
   return (
     <div className="flex flex-wrap items-center gap-1 text-[11px] text-faint">
-      Automatic: <RuleBadge rule={match.data.rule} />
+      {match.data.rule ? 'Settings of:' : 'Automatic:'} <RuleBadge rule={match.data.rule} />
     </div>
   );
 }
@@ -112,7 +112,7 @@ export default function PlaygroundPage() {
       if (stopRef.current) break;
       setRuns((r) => ({ ...r, [id]: { status: 'running' } }));
       try {
-        const result = await post<AnalysisResult>(`/api/documents/${id}/analyze`, { prompt });
+        const result = await post<AnalysisResult>(`/api/documents/${id}/analyze`, { prompt, ruleSettings: true });
         setRuns((r) => ({ ...r, [id]: { status: 'done', result } }));
       } catch (err) {
         setRuns((r) => ({ ...r, [id]: { status: 'error', error: errorMessage(err) } }));
@@ -175,7 +175,7 @@ export default function PlaygroundPage() {
             ) : (
               <Textarea rows={18} className="font-mono text-xs" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
             )}
-            <p className="hint">The output format (JSON fields, custom fields) is appended automatically, exactly like during processing.</p>
+            <p className="hint">The output format (JSON fields, custom fields) is appended automatically, exactly like during processing. Matching prompt-rule settings are used with the prompt above.</p>
             <div className="mt-4 flex items-center gap-2">
               {running ? (
                 <Button

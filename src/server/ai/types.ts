@@ -64,6 +64,8 @@ export interface AiErrorInfo {
   status?: number;
   /** Too many requests: waiting helps (unlike an exhausted quota). */
   rateLimited?: boolean;
+  /** Temporary connection or gateway outage. */
+  unavailable?: boolean;
   /** Wait time requested by the provider (Retry-After). */
   retryAfterMs?: number;
 }
@@ -80,5 +82,9 @@ export class AiError extends Error {
 
   get rateLimited(): boolean {
     return this.info.rateLimited === true;
+  }
+
+  get unavailable(): boolean {
+    return this.info.unavailable === true;
   }
 }
