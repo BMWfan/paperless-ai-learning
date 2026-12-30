@@ -139,7 +139,7 @@ assert.ok(pending); assert.equal(pending.source, 'unknown');
 const login = await fetch(fixture.aiUrl + '/api/auth/login', { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'fixture-user', password: 'isolated-v4-password' }), signal: AbortSignal.timeout(20000) });
 assert.equal(login.status, 200);
 const cookie = login.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie);
-const session = { Cookie: cookie, Origin: fixture.aiUrl };
+const session = { Cookie: cookie, Origin: fixture.aiUrl, 'X-Requested-With': 'Paperless-AI' };
 await ai(`/api/learning/events/${pending.id}/review`, { decision: 'confirmed' }, session);
 assert.ok((await ai('/api/learning/examples')).examples.some(row => row.document_id === document.id));
 const callsBefore = (await stats()).calls;
