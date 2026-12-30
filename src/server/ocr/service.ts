@@ -167,7 +167,7 @@ export class OcrService {
   }
 
   /** Read a document with PaddleOCR. Writes the text back to Paperless when enabled. */
-  async read(doc: PaperlessDocument, opts: { onProgress?: OcrProgress; signal?: AbortSignal } = {}): Promise<ReadResult> {
+  async read(doc: PaperlessDocument, opts: { onProgress?: OcrProgress; signal?: AbortSignal; onBeforeWrite?: () => void } = {}): Promise<ReadResult> {
     if (!(await this.isAvailable())) throw new UserError('OCR is not available in this installation (onnxruntime-node, sharp or @hyzyla/pdfium missing)');
     const repo = this.ctx.repos.ocr;
     const preset = OCR_QUALITY_PRESETS[this.cfg.quality];
@@ -215,6 +215,7 @@ export class OcrService {
       let current = doc;
       let writtenBack = false;
       if (this.cfg.writeBack && better) {
+        opts.onBeforeWrite?.();
         current = await this.ctx.paperless().updateDocument(doc.id, { content: text });
         repo.markWrittenBack(doc.id, doc.content ?? '', current.modified ?? null);
         writtenBack = true;

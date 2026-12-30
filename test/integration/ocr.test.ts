@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { analysisJson, createHarness, type Harness, type HarnessOptions } from '../helpers/appHarness.js';
 import type { ChatRequestInfo } from '../helpers/mockLlm.js';
+import { PaperlessError } from '../../src/server/paperless/client.js';
+import { HttpError } from '../../src/server/util/http.js';
 
 let h: Harness | null = null;
 afterEach(async () => {
@@ -167,6 +169,37 @@ describe('automatic OCR before the AI analysis', () => {
     await scan(hh);
     expect(hh.paperless.patches(5).some((p) => 'content' in (p.body as object))).toBe(false);
     expect(hh.ctx.repos.documents.get(5)?.reason).toBe('No text found, not even with OCR');
+  });
+
+  it('defers a temporary download outage before OCR without consuming an attempt', async () => {
+    const hh = await harness({ config: { processing: { maxAttempts: 1 }, ocr: { enabled: true, mode: 'missing' } } });
+    hh.paperless.addDocument({ id: 9, title: 'empty.pdf', content: '' });
+    vi.spyOn(hh.ctx.paperless(), 'download').mockRejectedValueOnce(new PaperlessError('unavailable', 503, new HttpError('503', 503, null, 'http://fixture', 0)));
+    hh.engine.enqueue(9, { source: 'ocr', force: true, ocr: true });
+    await vi.waitFor(() => expect(hh.engine.status().pauseReason).toBe('archive_unavailable'));
+    expect(hh.ctx.repos.documents.get(9)).toBeUndefined();
+    expect(hh.ocrEngine.calls).toHaveLength(0);
+    await hh.engine.drain(10_000);
+    expect(hh.ctx.repos.documents.get(9)?.status).toBe('processed');
+    expect(hh.ocrEngine.calls).toHaveLength(1);
+  });
+
+  it('resumes analysis after a forced OCR write and AI outage without losing the undo history', async () => {
+    const hh = await harness({ config: { processing: { maxAttempts: 1 }, ocr: { enabled: true, mode: 'manual', writeBack: true } } });
+    hh.paperless.addDocument({ id: 9, title: 'garbled.pdf', content: GARBAGE });
+    let calls = 0;
+    hh.llm.reply(() => ++calls <= 3 ? { status: 503, error: { error: { message: 'Unavailable' } }, headers: { 'Retry-After': '0' } } : analysisJson({ title: 'Recovered' }));
+    hh.engine.enqueue(9, { source: 'ocr', force: true, ocr: true });
+    await vi.waitFor(() => expect(hh.engine.status().pauseReason).toBe('ai_unavailable'));
+    expect(hh.ocrEngine.calls).toHaveLength(1);
+    expect(hh.ctx.repos.ocr.result(9)).toMatchObject({ previous_text: GARBAGE, written_back: 1 });
+    await hh.engine.drain(10_000);
+    expect(hh.ctx.repos.documents.get(9)?.status).toBe('processed');
+    expect(hh.paperless.docs.get(9)?.title).toBe('Recovered');
+    expect(hh.ocrEngine.calls).toHaveLength(1);
+    expect(hh.ctx.repos.ocr.result(9)).toMatchObject({ previous_text: GARBAGE, written_back: 1 });
+    await hh.ocr.revert(9);
+    expect(hh.paperless.docs.get(9)?.content).toBe(GARBAGE);
   });
 
   it('picks up documents skipped for missing text once automatic OCR is enabled', async () => {
