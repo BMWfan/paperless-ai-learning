@@ -55,6 +55,13 @@ export function withModel(ai: AppConfig['ai'], model: string): AppConfig['ai'] {
   }
 }
 
+/** A chat may choose another already configured provider and model without touching processing or embeddings. */
+export function effectiveChatAi(cfg: AppConfig): AppConfig['ai'] {
+  const { chatProvider, chatModel, chatTokenLimit } = cfg.rag;
+  const ai = { ...cfg.ai, provider: chatProvider === 'processing' ? cfg.ai.provider : chatProvider, tokenLimit: chatTokenLimit || cfg.ai.tokenLimit };
+  return chatModel ? withModel(ai, chatModel) : ai;
+}
+
 export function activeModel(ai: AppConfig['ai']): string {
   switch (ai.provider) {
     case 'openai':

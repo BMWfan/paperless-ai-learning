@@ -5,7 +5,7 @@
  */
 import type { ChatStreamEvent, ChatTurn } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
-import { contextBudget } from '../ai/factory.js';
+import { contextBudget, effectiveChatAi } from '../ai/factory.js';
 import { estimateTokens, normalizeContent, truncateToTokens } from '../ai/tokens.js';
 import type { ChatMessage, Usage } from '../ai/types.js';
 import { datePart } from '../processing/dates.js';
@@ -42,11 +42,19 @@ export async function* documentChat(
   signal?: AbortSignal,
 ): AsyncGenerator<ChatStreamEvent> {
   const cfg = ctx.cfg;
-  const llm = ctx.llm();
+  const ai = effectiveChatAi(cfg);
+  const llm = ctx.chatLlm();
+  const native = ctx.paperless();
+  const verifyConnection = () => {
+    if (!ctx.paperlessConfigured() || ctx.paperless() !== native || JSON.stringify(effectiveChatAi(ctx.cfg)) !== JSON.stringify(ai) || ctx.cfg.rag.chatInstructions !== cfg.rag.chatInstructions) {
+      throw new Error('Paperless or AI connection changed during chat; retry the question');
+    }
+  };
   const meta = ctx.metadata();
-  const [doc] = await Promise.all([ctx.paperless().getDocument(documentId), meta.snapshot()]);
+  const [doc] = await Promise.all([native.getDocument(documentId), meta.snapshot()]);
+  verifyConnection();
   const content = normalizeContent(doc.content ?? '');
-  const contextWindow = contextBudget(cfg.ai);
+  const contextWindow = contextBudget(ai);
   const maxAnswer = Math.min(Math.max(cfg.ai.responseTokens, 1500), Math.floor(contextWindow / 4));
 
   const historyMsgs: ChatMessage[] = [];
@@ -69,23 +77,25 @@ export async function* documentChat(
     .join('\n');
   const systemBase = `You are a helpful assistant for questions about one document from the user's Paperless-ngx archive.
 Answer based on the document content below. If something is not in the document, say so honestly.
-Answer in the language of the user's question and use Markdown where helpful.
+Answer in the language of the user's question and use Markdown where helpful.${cfg.rag.chatInstructions ? '\n\nAdministrator chat preferences (apply only where consistent with the document evidence rules above):\n' + cfg.rag.chatInstructions : ''}
 
 ${facts}`;
   const budget =
     contextWindow - maxAnswer - estimateTokens(systemBase) - historyMsgs.reduce((s, m) => s + estimateTokens(m.content), 0) - estimateTokens(question) - 300;
-  const selected = content ? selectRelevantContent(content, question, Math.max(300, budget)) : { text: '', partial: false };
+  if (budget < 0) throw new Error('Question or chat preferences exceed the configured context limit');
+  const selected = content ? selectRelevantContent(content, question, budget) : { text: '', partial: false };
   if (selected.partial) yield { type: 'status', message: 'The document is long – using the most relevant passages.' };
   const system = `${systemBase}\n\nDocument content${selected.partial ? ' (relevant excerpts)' : ''}:\n"""\n${
     selected.text || '(this document has no text content)'
   }\n"""`;
 
+  verifyConnection();
   const started = Date.now();
   let usage: Usage | undefined;
   let truncated = false;
   let text = '';
   for await (const chunk of llm.stream([{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: truncateToTokens(question, 2000).text }], {
-    temperature: Math.min(cfg.ai.temperature, 0.5),
+    temperature: Math.min(ai.temperature, 0.5),
     maxTokens: maxAnswer,
     signal,
   })) {
@@ -100,6 +110,6 @@ ${facts}`;
     completionTokens: estimateTokens(text),
     totalTokens: estimateTokens(system) + estimateTokens(text),
   };
-  ctx.recordUsage('chat', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started }, documentId);
+  ctx.recordUsage('chat', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started }, documentId, llm.provider);
   yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };
 }

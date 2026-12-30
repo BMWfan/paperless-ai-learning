@@ -10,7 +10,7 @@ import { importLegacyDatabase, openDatabase, type Db } from './db/database.js';
 import { createRepos, type NewUsage, type Repos } from './db/repos.js';
 import { PaperlessClient, documentUrl } from './paperless/client.js';
 import { PaperlessMetadata } from './paperless/metadata.js';
-import { activeModel, aiConfigProblem, createLlmClient, withModel } from './ai/factory.js';
+import { activeModel, aiConfigProblem, createLlmClient, effectiveChatAi, withModel } from './ai/factory.js';
 import type { CompletionResult, LlmClient, Usage } from './ai/types.js';
 import { logger } from './logger.js';
 import { initializeLearning } from './learning/migration.js';
@@ -45,6 +45,7 @@ export class AppContext {
 
   private paperlessCache: { key: string; client: PaperlessClient; metadata: PaperlessMetadata } | null = null;
   private llmCache: { key: string; client: LlmClient } | null = null;
+  private chatLlmCache: { key: string; client: LlmClient } | null = null;
   /** Clients for other models of the provider (prompt rules), by model. */
   private readonly modelClients = new Map<string, { key: string; client: LlmClient }>();
 
@@ -70,6 +71,7 @@ export class AppContext {
     if (JSON.stringify(next.paperless) !== JSON.stringify(prev.paperless)) this.paperlessCache = null;
     if (JSON.stringify(next.ai) !== JSON.stringify(prev.ai)) {
       this.llmCache = null;
+      this.chatLlmCache = null;
       this.modelClients.clear();
     }
     logger.child({ module: 'config' }).info('Configuration updated');
@@ -131,6 +133,19 @@ export class AppContext {
     return this.llmCache.client;
   }
 
+  /** The selected chat provider must be configured; never silently fall back to processing. */
+  chatLlm(): LlmClient {
+    const ai = effectiveChatAi(this.cfg);
+    const key = JSON.stringify(ai);
+    if (key === JSON.stringify(this.cfg.ai)) return this.llm();
+    if (this.chatLlmCache?.key !== key) {
+      const problem = aiConfigProblem(ai);
+      if (problem) throw new NotConfiguredError(problem);
+      this.chatLlmCache = { key, client: createLlmClient(ai) };
+    }
+    return this.chatLlmCache.client;
+  }
+
   aiInfo(): { provider: string; model: string } {
     return { provider: this.cfg.ai.provider, model: activeModel(this.cfg.ai) };
   }
@@ -140,12 +155,12 @@ export class AppContext {
     return documentUrl(this.cfg.paperless.publicUrl || this.cfg.paperless.url, id);
   }
 
-  recordUsage(feature: NewUsage['feature'], result: Pick<CompletionResult, 'usage' | 'model' | 'durationMs'> | { usage: Usage; model: string; durationMs?: number }, documentId?: number | null): void {
+  recordUsage(feature: NewUsage['feature'], result: Pick<CompletionResult, 'usage' | 'model' | 'durationMs'> | { usage: Usage; model: string; durationMs?: number }, documentId?: number | null, provider: string = this.cfg.ai.provider): void {
     try {
       this.repos.usage.add({
         feature,
         documentId,
-        provider: this.cfg.ai.provider,
+        provider,
         model: result.model,
         promptTokens: result.usage.promptTokens,
         completionTokens: result.usage.completionTokens,

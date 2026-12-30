@@ -285,6 +285,12 @@ export const configSchema = z.object({
   rag: z
     .object({
       enabled: bool(true),
+      /** Explicit chat provider; processing configuration stays unchanged. */
+      chatProvider: z.enum(['processing', ...AI_PROVIDERS]).default('processing'),
+      chatModel: z.string().trim().max(200).default(''),
+      /** 0 inherits the processing model's configured token window. */
+      chatTokenLimit: z.coerce.number().int().min(0).max(10_000_000).refine((v) => v === 0 || v >= 1024, 'Use 0 or at least 1024 tokens').default(0),
+      chatInstructions: z.string().trim().max(2000).default(''),
       embeddingProvider: z.enum(EMBEDDING_PROVIDERS).default('local'),
       /** Empty = provider default. */
       embeddingModel: str(),

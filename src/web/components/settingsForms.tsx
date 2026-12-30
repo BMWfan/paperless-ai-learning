@@ -899,6 +899,27 @@ export function RagSection({ draft, set, locked, localEmbeddings }: SectionProps
       {r.enabled && (
         <>
           <FormGrid>
+            <Field label="Chat provider" locked={locked['rag.chatProvider']} hint="Uses this provider's existing connection and credentials in AI settings. No automatic fallback.">
+              <Select {...bind(draft, set, locked, 'rag.chatProvider')}>
+                <option value="processing">Same as processing</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="ollama">Ollama</option>
+                <option value="custom">OpenAI-compatible</option>
+                <option value="azure">Azure OpenAI</option>
+              </Select>
+            </Field>
+            <Field label="Chat model" locked={locked['rag.chatModel']} hint="Optional override of the selected provider's model/deployment.">
+              <Input placeholder="Provider default" {...bind(draft, set, locked, 'rag.chatModel')} />
+            </Field>
+            <Field label="Chat model context (tokens)" locked={locked['rag.chatTokenLimit']} hint="0 uses the processing context limit. Set the actual chat model limit if different.">
+              <NumberInput min={0} {...bindNumber(draft, set, locked, 'rag.chatTokenLimit')} />
+            </Field>
+          </FormGrid>
+          <Field label="Additional chat instructions" locked={locked['rag.chatInstructions']} hint="Optional answer preferences. Fixed document-evidence and citation rules are retained. Applies to archive and document chat.">
+            <Textarea rows={3} maxLength={2000} {...bind(draft, set, locked, 'rag.chatInstructions')} />
+          </Field>
+          <FormGrid>
             <Field label="Embeddings (semantic search)" locked={locked['rag.embeddingProvider']} hint={hints[r.embeddingProvider]}>
               <Select {...bind(draft, set, locked, 'rag.embeddingProvider')}>
                 <option value="local" disabled={!localEmbeddings}>

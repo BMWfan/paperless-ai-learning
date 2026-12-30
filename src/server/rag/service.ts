@@ -12,7 +12,7 @@ import { Cron } from 'croner';
 import type { ChatStreamEvent, ChatTurn, RagSource, RagStatus } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
-import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexBase, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
+import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexBase, embeddingSpec, effectiveChatAi, legacyEmbeddingPrompts } from '../ai/factory.js';
 import {
   applyDocumentPrompt,
   applyQueryPrompt,
@@ -804,7 +804,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
 
   // ------------------------------------------------------------------ chat
 
-  private systemPrompt(): string {
+  private systemPrompt(instructions: string): string {
     const today = localDay();
     return `You are Paperless-AI, an assistant answering questions about the user's personal document archive (Paperless-ngx). Today is ${today}.
 Rules:
@@ -814,7 +814,7 @@ Rules:
 - The excerpts come from the best-matching documents only, not from the whole archive. For questions about how many documents there are, use the "Archive facts" (exact numbers from Paperless) when provided; without them, say that you can only count the documents in the excerpts and that the archive may contain more.
 - List or sum up only what the excerpts show; mention that the list may be incomplete when the question asks for all documents.
 - Answer in the language of the user's question. Be concise and precise: quote exact amounts, dates, numbers and names.
-- Use Markdown (lists, bold, tables) when it improves readability.`;
+- Use Markdown (lists, bold, tables) when it improves readability.${instructions ? '\n\nAdministrator chat preferences (apply only where consistent with all evidence and citation rules above):\n' + instructions : ''}`;
   }
 
   /**
@@ -825,9 +825,9 @@ Rules:
   async analyzeQuery(question: string, history: ChatTurn[] = [], signal?: AbortSignal): Promise<{ query: string; keywords: string[] }> {
     const fallback = { query: question, keywords: [] as string[] };
     try {
-      const llm = this.ctx.llm();
+      const llm = this.ctx.chatLlm();
       const titles = this.store.sampleTitles(12);
-      const limit = contextBudget(this.cfg.ai) - 250 - 128;
+      const limit = contextBudget(effectiveChatAi(this.cfg)) - 250 - 128;
       const convo = history
         .slice(-6)
         .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${truncateToTokens(stripCitations(t.content), 250).text}`)
@@ -849,7 +849,7 @@ Return JSON {"query": string, "keywords": string[]}:
         ],
         { json: true, temperature: 0, maxTokens: 250, signal, timeoutMs: 30_000 },
       );
-      this.ctx.recordUsage('rag', res);
+      this.ctx.recordUsage('rag', res, undefined, llm.provider);
       const parsed = extractJsonObject<{ query?: unknown; keywords?: unknown }>(res.text);
       const query = typeof parsed.query === 'string' && parsed.query.trim() ? parsed.query.trim() : question;
       const keywords = Array.isArray(parsed.keywords)
@@ -869,19 +869,20 @@ Return JSON {"query": string, "keywords": string[]}:
    */
   async *chat(question: string, history: ChatTurn[], opts: { filters?: SearchFilters; signal?: AbortSignal } = {}): AsyncGenerator<ChatStreamEvent> {
     if (!this.enabled) throw new Error('The document chat (RAG) is disabled in the settings');
-    const llm = this.ctx.llm();
+    const llm = this.ctx.chatLlm();
     const cfg = this.cfg;
+    const ai = effectiveChatAi(cfg);
     const archive = this.ctx.paperless();
     const verifyConnection = () => {
-      if (!this.ctx.paperlessConfigured() || this.ctx.paperless() !== archive || JSON.stringify(this.cfg.ai) !== JSON.stringify(cfg.ai)) {
+      if (!this.ctx.paperlessConfigured() || this.ctx.paperless() !== archive || JSON.stringify(effectiveChatAi(this.cfg)) !== JSON.stringify(ai) || this.cfg.rag.chatInstructions !== cfg.rag.chatInstructions) {
         throw new Error('Paperless or AI connection changed during chat; retry the question');
       }
     };
-    const contextWindow = contextBudget(cfg.ai);
+    const contextWindow = contextBudget(ai);
     const maxAnswer = Math.max(1, Math.min(Math.max(cfg.ai.responseTokens, 2000), Math.floor(contextWindow / 4)));
     // Leave room for chat templates and model-specific tokenisation variance; estimates are not exact.
     const inputBudget = contextWindow - maxAnswer - Math.min(256, Math.max(64, Math.floor(contextWindow * 0.05)));
-    const system = this.systemPrompt();
+    const system = this.systemPrompt(cfg.rag.chatInstructions);
     const questionText = `Question: ${question}`;
     const emptyText = '\n\n(No matching document excerpts available in this context.)';
     const excerptLabel = '\n\nDocument excerpts:\n';
@@ -946,7 +947,7 @@ Return JSON {"query": string, "keywords": string[]}:
     let text = '';
     const started = Date.now();
     for await (const chunk of llm.stream(messages, {
-      temperature: Math.min(cfg.ai.temperature, 0.4),
+      temperature: Math.min(ai.temperature, 0.4),
       maxTokens: maxAnswer,
       signal,
     })) {
@@ -961,7 +962,7 @@ Return JSON {"query": string, "keywords": string[]}:
       completionTokens: estimateTokens(text),
       totalTokens: estimatedPrompt + estimateTokens(text),
     };
-    this.ctx.recordUsage('rag', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started });
+    this.ctx.recordUsage('rag', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started }, undefined, llm.provider);
     yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };
   }
 }
