@@ -340,7 +340,7 @@ function wrapOllamaError(err: unknown, model: string): Error {
       return new AiError(`Ollama: ${msg}. Pull it with "ollama pull ${model}".`);
     }
     if (err.status === 0) {
-      return new AiError(`${err.message}. Is Ollama running and reachable from Paperless-AI?`, true);
+      return new AiError(err.timedOut ? err.message : `${err.message}. Is Ollama running and reachable from Paperless-AI?`, true, { status: 0, unavailable: err.unreachable });
     }
   }
   return wrapError(err);
