@@ -29,7 +29,11 @@ paid model measurement retain their repository identity gates after a rename.
 No image is republished as part of the repository migration. `tag` is an existing version
 tag such as `v1.2.3` (optional prerelease suffix), not an arbitrary Docker tag;
 `sha` must be a full lowercase commit SHA. Annotated tags are resolved to commits.
-The tag must resolve to exactly that SHA, reachable from main. Tags are never
+The tag must resolve to exactly that SHA, reachable from main. The image build
+passes that same preflight-verified tag as `PAPERLESS_AI_RELEASE_VERSION`,
+which is embedded in the runtime image and its OCI version label. Untagged
+validation builds retain the application source version. This metadata does not
+alter the publication gates or the installed image address. Tags are never
 created or moved. A successful **push-on-main** run of `learning-e2e.yml` must
 exist for that exact SHA; a green PR merge-ref run or an older commit is insufficient.
 Historical commits without that push evidence cannot be published by this path.

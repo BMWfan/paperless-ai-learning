@@ -16,6 +16,7 @@ import { logger } from './logger.js';
 import { initializeLearning } from './learning/migration.js';
 import type { LearningStore } from './learning/store.js';
 import { stopLearningMonitor } from './learning/runtime.js';
+import { installedReleaseVersion } from './util/release.js';
 
 export const VERSION = '4.4.0';
 
@@ -40,7 +41,7 @@ export class AppContext {
   readonly learning: LearningStore;
   readonly learningWrites = new Set<number>();
   readonly dataDir: string;
-  readonly version = VERSION;
+  readonly version: string;
 
   private paperlessCache: { key: string; client: PaperlessClient; metadata: PaperlessMetadata } | null = null;
   private llmCache: { key: string; client: LlmClient } | null = null;
@@ -49,6 +50,7 @@ export class AppContext {
 
   constructor(opts: ContextOptions) {
     this.dataDir = opts.dataDir;
+    this.version = installedReleaseVersion((opts.env ?? process.env).PAPERLESS_AI_RELEASE_VERSION, VERSION);
     this.config = ConfigStore.load(opts.dataDir, opts.env ?? process.env);
     this.config.ensureSecrets();
     this.db = openDatabase(opts.memoryDb ? ':memory:' : path.join(opts.dataDir, 'paperless-ai.db'));
