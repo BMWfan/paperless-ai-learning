@@ -150,7 +150,9 @@ export const ocrRoutes =
         },
       },
       async (req) => {
-        await ocr.apply(req.params.id);
+        const release = engine.reserveManualOcr(req.params.id);
+        if (!release) throw new HttpProblem(409, 'Another job is waiting or running for this document');
+        try { await ocr.apply(req.params.id); } finally { release(); }
         engine.enqueue(req.params.id, { source: 'ocr', force: true });
         return { ok: true };
       },
@@ -160,7 +162,9 @@ export const ocrRoutes =
       '/api/ocr/documents/:id/revert',
       { schema: { params: z.object({ id: z.coerce.number().int().positive() }) } },
       async (req) => {
-        await ocr.revert(req.params.id);
+        const release = engine.reserveManualOcr(req.params.id);
+        if (!release) throw new HttpProblem(409, 'Another job is waiting or running for this document');
+        try { await ocr.revert(req.params.id); } finally { release(); }
         return { ok: true };
       },
     );

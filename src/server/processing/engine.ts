@@ -77,6 +77,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
   private readonly active = new Map<number, ProcessingJob>();
   /** The jobs behind `active` (they carry the OCR request). */
   private readonly running = new Map<number, Job>();
+  private readonly manualOcr = new Set<number>();
   private cron: Cron | null = null;
   private scanning: Promise<number> | null = null;
   private paused = false;
@@ -314,7 +315,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
   /** Queue a document. Returns false if it is already queued or being processed. */
   enqueue(documentId: number, opts: EnqueueOptions): boolean {
     if (opts.ocrOnly && (!opts.ocr || opts.source !== 'ocr')) return false;
-    if (this.active.has(documentId)) return false;
+    if (this.active.has(documentId) || this.manualOcr.has(documentId)) return false;
     if (this.queued.has(documentId)) {
       // Already waiting: an OCR request upgrades the queued job instead of being dropped.
       const job = this.queue.find((j) => j.documentId === documentId);
@@ -328,6 +329,16 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
     return true;
   }
 
+  /** Serialize explicit OCR text apply/revert with queued/running processing of the same document. */
+  reserveManualOcr(documentId: number): (() => void) | null {
+    if (this.active.has(documentId) || this.queued.has(documentId) || this.manualOcr.has(documentId)) return null;
+    this.manualOcr.add(documentId);
+    return () => {
+      this.manualOcr.delete(documentId);
+      this.emit('indexable', this.paused || this.cooldownUntil > Date.now());
+    };
+  }
+
   get queueLength(): number {
     return this.queue.length;
   }
@@ -335,7 +346,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
   /** Documents likely to be processed soon; let an outage/paused queue remain searchable. */
   pendingDocuments(): Set<number> {
     const waiting = this.paused || this.stopped || this.cooldownUntil > Date.now() ? [] : [...this.queued];
-    return new Set([...waiting, ...this.active.keys()]);
+    return new Set([...waiting, ...this.active.keys(), ...this.manualOcr]);
   }
 
   private pump(): void {
@@ -409,7 +420,8 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
     let saving = false;
     try {
       if (!this.ocr || !this.ctx.cfg.ocr.enabled) throw new Error('OCR is disabled');
-      const doc = await this.ctx.paperless().getDocument(documentId);
+      const client = this.ctx.paperless();
+      const doc = await client.getDocument(documentId);
       if (info) info.title = doc.title;
       if (doc.user_can_change === false || hasProtectedLearning(this.ctx, documentId)) {
         log.warn(`Skipping OCR-only document ${documentId}: no change permission or confirmed learning protection`);
@@ -417,6 +429,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       }
       if (info) info.stage = 'ocr';
       await this.ocr.read(doc, {
+        guard: { client, canChange: (current) => this.ctx.cfg.ocr.enabled && current.user_can_change !== false && !hasProtectedLearning(this.ctx, documentId) },
         onBeforeWrite: () => { saving = true; },
         onProgress: (page, pages) => {
           if (info) info.stage = `ocr ${page}/${pages}`;
@@ -566,7 +579,8 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
   }
 
   private startCooldown(reason: NonNullable<ProcessingStatus['pauseReason']>, retryAfter?: number): number {
-    this.pauseReason = reason;
+    // Do not let a later AI error reopen the OCR-only bypass during an active archive outage.
+    if (!(this.pauseReason === 'archive_unavailable' && this.cooldownUntil > Date.now())) this.pauseReason = reason;
     this.rateLimitStreak++;
     const backoff = RATE_LIMIT_PAUSE_MS * 2 ** (this.rateLimitStreak - 1);
     // A Retry-After of the provider wins (the HTTP layer already waited for short ones a few times).

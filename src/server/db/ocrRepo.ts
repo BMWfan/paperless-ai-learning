@@ -245,6 +245,7 @@ export class OcrRepo {
   localText(id: number, modified: string | null): string | null {
     const r = this.result(id);
     if (!r || r.status !== 'done' || r.reverted_at || r.written_back || r.kept_original || !r.text) return null;
+    if (r.pages !== null && r.total_pages !== null && r.pages < r.total_pages) return null;
     return r.source_modified === modified ? r.text : null;
   }
 
