@@ -27,7 +27,7 @@ The application and Learning Engine behavior are unchanged.
 is deliberately independent of the GitHub repository name. Both publication and
 paid model measurement retain their repository identity gates after a rename.
 No image is republished as part of the repository migration. `tag` is an existing version
-tag such as `v1.2.3` (optional prerelease suffix), not an arbitrary Docker tag;
+tag such as `v1.2.3`, `v1.2.3-rc.1` or `v4.4.0-learning-v2.8-rc.1`, using the update checker's supported version grammar, not an arbitrary Docker tag;
 `sha` must be a full lowercase commit SHA. Annotated tags are resolved to commits.
 The tag must resolve to exactly that SHA, reachable from main. The image build
 passes that same preflight-verified tag as `PAPERLESS_AI_RELEASE_VERSION`,
