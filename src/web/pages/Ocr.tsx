@@ -230,9 +230,9 @@ export default function OcrPage() {
         confirmLabel: 'Start OCR',
       });
       if (!ok) return;
-      const res = await post<{ queued: number; notQueued?: number }>('/api/ocr/run', { ...body, ocrOnly });
+      const res = await post<{ queued: number; notQueued?: number }>('/api/ocr/run', { ...body, ocrOnly, ...(ocrOnly ? { allowWriteBack: writeBack } : {}) });
       setSelected(new Set());
-      toast.success(`${res.queued} document(s) queued for OCR${res.notQueued ? `; ${res.notQueued} not queued (another job is waiting or running)` : ''}`);
+      toast.success(`${res.queued} document(s) queued for OCR${res.notQueued ? `; ${res.notQueued} not queued (another job or an applied OCR result must be resolved)` : ''}`);
     });
 
   const apply = (id: number) =>

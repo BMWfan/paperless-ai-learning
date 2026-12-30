@@ -98,7 +98,7 @@ export const ocrRoutes =
       {
         schema: {
           description: 'Read documents with OCR. By default run AI analysis afterwards; ocrOnly skips classification and processing state changes.',
-          body: z.object({ ids: z.array(z.number().int().positive()).max(MAX_BATCH).optional(), filter: z.enum(FILTERS).optional(), ocrOnly: z.boolean().default(false) }),
+          body: z.object({ ids: z.array(z.number().int().positive()).max(MAX_BATCH).optional(), filter: z.enum(FILTERS).optional(), ocrOnly: z.boolean().default(false), allowWriteBack: z.boolean().optional() }),
         },
       },
       async (req) => {
@@ -108,7 +108,9 @@ export const ocrRoutes =
         const ids = [...new Set(req.body.ids ?? (req.body.filter ? ctx.repos.ocr.ids(req.body.filter, MAX_BATCH) : []))];
         let queued = 0;
         for (const id of ids) {
-          engine.enqueue(id, { source: 'ocr', force: true, ocr: true, ocrOnly: req.body.ocrOnly });
+          const previous = req.body.ocrOnly ? ctx.repos.ocr.result(id) : null;
+          if (previous?.written_back && !previous.reverted_at) continue; // preserve the original undo record
+          engine.enqueue(id, { source: 'ocr', force: true, ocr: true, ocrOnly: req.body.ocrOnly, ocrWriteBack: req.body.ocrOnly ? ctx.cfg.ocr.writeBack && req.body.allowWriteBack !== false : undefined });
           const jobs = engine.ocrJobs();
           if ((jobs.queued.has(id) || jobs.running.has(id)) && jobs.only.has(id) === req.body.ocrOnly) queued++;
         }

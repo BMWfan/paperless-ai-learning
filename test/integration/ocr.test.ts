@@ -502,7 +502,8 @@ describe('OCR-only freshness and undo safeguards', () => {
     await hh.engine.drain(10_000);
     const previous = hh.ctx.repos.ocr.result(33);
     expect(previous).toMatchObject({ written_back: 1, previous_text: GARBAGE });
-    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [33], ocrOnly: true } });
+    const refused = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [33], ocrOnly: true } });
+    expect(refused.json()).toMatchObject({ queued: 0, notQueued: 1 });
     await hh.engine.drain(10_000);
     expect(hh.ocrEngine.calls).toHaveLength(1);
     expect(hh.ctx.repos.ocr.result(33)).toEqual(previous);
@@ -551,5 +552,36 @@ describe('OCR-only freshness and undo safeguards', () => {
     expect(hh.ctx.repos.ocr.localText(38, doc.modified)).toBeNull();
     // The local OCR result remains available for inspection.
     expect(hh.ctx.repos.ocr.result(38)?.text).toBe(OCR_TEXT);
+  });
+});
+
+describe('OCR-only write-back consent', () => {
+  it('cannot upgrade a local-only queued or active OCR request to a native write', async () => {
+    const hh = await harness({ config: { ocr: { enabled: true, mode: 'manual', writeBack: false } } });
+    hh.paperless.addDocument({ id: 41, title: 'Queued with write-back off', content: GARBAGE });
+    hh.paperless.addDocument({ id: 42, title: 'Explicit local-only', content: GARBAGE });
+    hh.paperless.addDocument({ id: 43, title: 'Enabled mid-OCR', content: GARBAGE });
+    const headers = hh.apiKeyHeaders();
+    hh.engine.pause();
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [41], ocrOnly: true } });
+    hh.ctx.config.update({ ocr: { writeBack: true } });
+    hh.engine.resume();
+    await hh.engine.drain(10_000);
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [42], ocrOnly: true, allowWriteBack: false } });
+    await hh.engine.drain(10_000);
+    hh.ctx.config.update({ ocr: { writeBack: false } });
+    const actual = hh.ocrEngine.run.bind(hh.ocrEngine);
+    vi.spyOn(hh.ocrEngine, 'run').mockImplementationOnce(async (...args) => {
+      const result = await actual(...args);
+      hh.ctx.config.update({ ocr: { writeBack: true } });
+      return result;
+    });
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [43], ocrOnly: true } });
+    await hh.engine.drain(10_000);
+    for (const id of [41, 42, 43]) {
+      expect(hh.paperless.patches(id)).toHaveLength(0);
+      expect(hh.ctx.repos.ocr.result(id)).toMatchObject({ status: 'done', written_back: 0, text: OCR_TEXT });
+    }
+    expect(hh.llm.requests).toHaveLength(0);
   });
 });

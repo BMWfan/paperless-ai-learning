@@ -32,6 +32,8 @@ export interface EnqueueOptions {
   ocr?: boolean;
   /** Manual OCR request only: no classifier or processing state changes. */
   ocrOnly?: boolean;
+  /** Consent at OCR-only enqueue time; a later enabling of write-back cannot upgrade the job. */
+  ocrWriteBack?: boolean;
 }
 
 /** Reason of documents skipped for missing text – they are picked up again once automatic OCR is enabled. */
@@ -429,7 +431,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       }
       if (info) info.stage = 'ocr';
       await this.ocr.read(doc, {
-        guard: { client, canChange: (current) => this.ctx.cfg.ocr.enabled && current.user_can_change !== false && !hasProtectedLearning(this.ctx, documentId) },
+        guard: { client, allowWriteBack: job.ocrWriteBack ?? this.ctx.cfg.ocr.writeBack, canChange: (current) => this.ctx.cfg.ocr.enabled && current.user_can_change !== false && !hasProtectedLearning(this.ctx, documentId) },
         onBeforeWrite: () => { saving = true; },
         onProgress: (page, pages) => {
           if (info) info.stage = `ocr ${page}/${pages}`;

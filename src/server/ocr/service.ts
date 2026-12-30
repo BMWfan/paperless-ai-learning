@@ -169,13 +169,14 @@ export class OcrService {
   }
 
   /** Read a document with PaddleOCR. Writes the text back to Paperless when enabled. */
-  async read(doc: PaperlessDocument, opts: { onProgress?: OcrProgress; signal?: AbortSignal; onBeforeWrite?: () => void; guard?: { client: PaperlessClient; canChange: (doc: PaperlessDocument) => boolean } } = {}): Promise<ReadResult> {
+  async read(doc: PaperlessDocument, opts: { onProgress?: OcrProgress; signal?: AbortSignal; onBeforeWrite?: () => void; guard?: { client: PaperlessClient; allowWriteBack: boolean; canChange: (doc: PaperlessDocument) => boolean } } = {}): Promise<ReadResult> {
     if (!(await this.isAvailable())) throw new UserError('OCR is not available in this installation (onnxruntime-node, sharp or @hyzyla/pdfium missing)');
     const repo = this.ctx.repos.ocr;
     const client = opts.guard?.client ?? this.ctx.paperless();
     const sameArchive = () => this.ctx.paperlessConfigured() && this.ctx.paperless() === client;
     const previous = repo.result(doc.id);
     const keepUndo = Boolean(previous?.written_back && !previous.reverted_at);
+    const initialWriteBack = this.cfg.writeBack && (opts.guard?.allowWriteBack ?? true);
     if (opts.guard && (!sameArchive() || !opts.guard.canChange(doc) || keepUndo)) throw new UserError('OCR-only request is stale, protected, or already has an applied result; restore the previous OCR text before re-reading');
     let persistFailure = true;
     const preset = OCR_QUALITY_PRESETS[this.cfg.quality];
@@ -225,7 +226,7 @@ export class OcrService {
         keptOriginal: !better,
       });
       // A partial, worse or failed rerun must not destroy an existing native undo record.
-      const willWrite = this.cfg.writeBack && better;
+      const willWrite = this.cfg.writeBack && better && (!opts.guard || initialWriteBack);
       if (!keepUndo && !(opts.guard && willWrite)) saveResult();
       const truncated = result.totalPages > result.pages.length ? ` (first ${result.pages.length} of ${result.totalPages} pages)` : '';
       log.info(
