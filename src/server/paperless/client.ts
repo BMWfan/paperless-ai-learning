@@ -262,7 +262,8 @@ export class PaperlessClient {
     const version = await this.version();
     try {
       const res = await request<Response>(`${this.baseUrl}/api/documents/${id}/thumb/`, {
-        headers: { ...this.headers(version), Accept: 'image/*' },
+        // Paperless-ngx 3.5 returns 406 when thumbnails are requested with image/*.
+        headers: { ...this.headers(version), Accept: '*/*' },
         timeoutMs: 30_000,
         retries: 1,
         responseType: 'response',

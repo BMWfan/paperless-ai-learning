@@ -675,6 +675,12 @@ describe('webhook', () => {
 
   it('rejects invalid references', async () => {
     const hh = await harness();
+    for (const url of ['{doc_url}', '{{ doc_url }}']) {
+      const res = await hh.inject({ method: 'POST', url: '/api/webhook/document', headers: hh.apiKeyHeaders(), payload: { url } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toContain('arrived unreplaced');
+      expect(res.json().error).toContain('{{ doc_url }}');
+    }
     for (const payload of [{}, { url: 'http://paperless/tags/5/' }, { document_id: 'abc' }, { id: -1 }]) {
       const res = await hh.inject({ method: 'POST', url: '/api/webhook/document', headers: hh.apiKeyHeaders(), payload });
       expect(res.statusCode, JSON.stringify(payload)).toBe(400);

@@ -287,6 +287,12 @@ describe('prompt rules', () => {
     const explicit = await hh.inject({ method: 'POST', url: '/api/documents/1/analyze', headers: { cookie }, payload: { prompt: ' Explicit prompt ' } });
     expect(explicit.json().rule).toBeNull();
     expect(requestsByDocument(hh).at(-1)!.system.startsWith('Explicit prompt')).toBe(true);
+    expect(requestsByDocument(hh).at(-1)!.properties).toContain('correspondent');
+    const playground = await hh.inject({ method: 'POST', url: '/api/documents/1/analyze', headers: { cookie }, payload: { prompt: 'Playground prompt', ruleSettings: true } });
+    expect(playground.statusCode).toBe(200);
+    expect(playground.json().rule).toMatchObject({ name: 'School' });
+    expect(requestsByDocument(hh).at(-1)!.system.startsWith('Playground prompt')).toBe(true);
+    expect(requestsByDocument(hh).at(-1)!.properties).not.toContain('correspondent');
     hh.ctx.learning.configure({ mode: 'hybrid' });
     const applied = await hh.inject({ method: 'POST', url: '/api/documents/1/apply', headers: { cookie }, payload: { title: 'Fractions', promptId: ids.teaching } });
     expect(applied.statusCode).toBe(200);
