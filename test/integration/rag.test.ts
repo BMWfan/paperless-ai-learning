@@ -269,6 +269,58 @@ describe('RAG with embeddings (hybrid search)', () => {
     });
   });
 
+  it('marks a RAG answer that stops at the output limit in both APIs', async () => {
+    h.llm.reply((req: ChatRequestInfo) => req.system.startsWith('You prepare searches') ? chatHandler(req) : { content: 'The answer is incomplete', finishReason: 'length' });
+    try {
+      const stream = await h.inject({ method: 'POST', url: '/api/rag/chat', headers: h.apiKeyHeaders(), payload: { question: 'electricity bill amount' } });
+      expect(stream.statusCode).toBe(200);
+      expect(parseSsePayload(stream.payload).at(-1)).toMatchObject({ type: 'done', truncated: true });
+      const legacy = await h.inject({ method: 'POST', url: '/api/rag/ask', headers: h.apiKeyHeaders(), payload: { question: 'electricity bill amount' } });
+      expect(legacy.json()).toMatchObject({ answer: 'The answer is incomplete', truncated: true });
+    } finally {
+      h.llm.reply(chatHandler);
+    }
+  });
+
+  it('indexes a queued document after the AI gives it final metadata, but includes it during a full rebuild', async () => {
+    const restore = h.rag.pendingProcessing;
+    let waiting = new Set([9]);
+    h.rag.pendingProcessing = () => waiting;
+    try {
+      h.llm.clearRequests();
+      h.paperless.addDocument({ id: 9, title: 'scan_0001', content: 'Water bill from the city utilities for May.', created: '2024-05-31' });
+      await h.rag.sync();
+      expect(h.llm.embeddingRequests()).toHaveLength(0);
+      expect(h.rag.status().documents).toBe(4);
+      h.paperless.editDocument(9, { title: 'Water bill May' });
+      waiting = new Set();
+      await h.rag.sync();
+      const embedded = h.llm.embeddingRequests().flatMap((r) => r.body!.input as string[]);
+      expect(embedded.length).toBeGreaterThan(0);
+      expect(embedded.every((t) => t.includes('Water bill May'))).toBe(true);
+      waiting = new Set([9]);
+      await h.rag.sync({ full: true });
+      expect(h.rag.status().documents).toBe(5);
+    } finally {
+      h.rag.pendingProcessing = restore;
+      h.paperless.deleteDocument(9);
+      await h.rag.sync();
+    }
+  });
+
+  it('retains existing embeddings when only the document modification timestamp changes', async () => {
+    h.paperless.clearRequests();
+    h.llm.clearRequests();
+    h.paperless.editDocument(1, {});
+    await h.rag.sync();
+    expect(h.paperless.calls('GET', '/api/documents/').filter((r) => r.query.id__in)).toHaveLength(1);
+    expect(h.llm.embeddingRequests()).toHaveLength(0);
+    expect(h.rag.status().embedded).toBe(h.rag.status().chunks);
+    h.paperless.clearRequests();
+    await h.rag.sync();
+    expect(h.paperless.calls('GET', '/api/documents/').filter((r) => r.query.id__in)).toHaveLength(0);
+  });
+
   it('re-indexes changed documents only', async () => {
     h.paperless.clearRequests();
     h.llm.clearRequests();

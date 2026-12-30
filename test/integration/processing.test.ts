@@ -418,8 +418,9 @@ describe('automatic processing', () => {
     expect(hh.paperless.patches(11)).toHaveLength(0);
     expect(hh.paperless.docs.get(11)!.title).toBe('scan.pdf');
     expect(hh.ctx.repos.documents.get(11)).toMatchObject({ status: 'failed', reason: expect.stringMatching(/cut off at the output limit \(2000 tokens\).*Answer tokens/) });
-    // asked once more with twice the answer budget
+    // asked once more with twice the answer budget; billable usage is retained even though no metadata is written.
     expect(hh.llm.chatRequests().map((r) => r.body!.max_tokens)).toEqual([1000, 2000]);
+    expect(hh.ctx.repos.usage.stats()).toMatchObject({ calls: 1, totalTokens: 240 });
   });
 
   it('asks again with a larger answer budget when the answer was cut off (#1001)', async () => {

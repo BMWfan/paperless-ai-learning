@@ -83,6 +83,8 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   private cron: Cron | null = null;
   private stopped = false;
   private pendingResync = false;
+  /** Pending analysis documents can be indexed after the AI has supplied final metadata. */
+  pendingProcessing: () => ReadonlySet<number> = () => new Set();
 
   constructor(private readonly ctx: AppContext) {
     super();
@@ -389,8 +391,15 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     const indexed = this.store.indexedDocuments();
     const present = new Set<number>();
     const toUpdate: Omit<RagDocumentMeta, 'contentHash'>[] = [];
+    const waiting = full ? new Set<number>() : this.pendingProcessing();
+    let deferred = 0;
     for (const d of docs) {
       present.add(d.id);
+      // Do not remove old indexed passages, just skip duplicate embedding work while processing is active.
+      if (waiting.has(d.id)) {
+        deferred++;
+        continue;
+      }
       const m = describe(d);
       const prev = indexed.get(d.id);
       if (full || !prev || prev.modified !== m.modified || prev.meta !== metaLine(m)) toUpdate.push(m);
@@ -404,6 +413,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     }
 
     // Fetch content of new/changed documents in batches and (re)chunk them.
+    let unchanged = 0;
     for (let i = 0; i < toUpdate.length; i += FETCH_BATCH) {
       if (signal.aborted) throw signal.reason;
       this.setProgress('reading documents', i, toUpdate.length);
@@ -413,13 +423,22 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
       for (const m of batch) {
         // OCR text that was not written back to Paperless replaces the Paperless text.
         const content = normalizeContent(this.ctx.repos.ocr.localText(m.id, m.modified) ?? byId.get(m.id) ?? '');
+        const contentHash = createHash('sha1').update(content).digest('hex');
+        const prev = indexed.get(m.id);
+        if (!full && prev && prev.contentHash === contentHash && prev.meta === metaLine(m)) {
+          this.store.touchDocument(m.id, m.modified);
+          unchanged++;
+          continue;
+        }
         const chunks = content ? chunkText(content) : [m.title];
         this.vectors.removeDocument(m.id);
-        this.store.upsertDocument({ ...m, contentHash: createHash('sha1').update(content).digest('hex') }, chunks);
+        this.store.upsertDocument({ ...m, contentHash }, chunks);
       }
     }
 
-    if (toUpdate.length || removed) log.info(`Index updated: ${toUpdate.length} documents (re)indexed, ${removed} removed`);
+    const reindexed = toUpdate.length - unchanged;
+    if (reindexed || removed) log.info(`Index updated: ${reindexed} documents (re)indexed, ${removed} removed`);
+    if (deferred) log.debug(`${deferred} document(s) deferred until AI processing finishes`);
     await this.embedPending(signal);
     this.lastSyncAt = Date.now();
     this.ctx.repos.kv.set('rag_last_sync', this.lastSyncAt);
@@ -517,7 +536,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     //    a generic word) are ranked behind complete matches and contribute less.
     const match = buildFtsQuery(terms);
     if (match) {
-      const hits = this.store.ftsSearch(match, CANDIDATES * 2).filter((h) => !allowDocs || allowDocs.has(h.documentId)).slice(0, CANDIDATES);
+      const hits = this.store.ftsSearch(match, CANDIDATES, allowDocs);
       const toStem = (t: string) => (t.length >= 4 && !/^\d+$/.test(t) ? stem(t) : t);
       const qStems = queryTerms(question).map(toStem);
       const kStems = queryTerms(keywords.join(' ')).map(toStem).filter((k) => !qStems.includes(k));
@@ -800,6 +819,7 @@ Return JSON {"query": string, "keywords": string[]}:
 
     yield { type: 'status', message: 'Writing answer…' };
     let usage: Usage | undefined;
+    let truncated = false;
     let text = '';
     const started = Date.now();
     for await (const chunk of llm.stream([{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: user }], {
@@ -810,7 +830,8 @@ Return JSON {"query": string, "keywords": string[]}:
       if (chunk.type === 'delta') {
         text += chunk.text;
         yield { type: 'delta', text: chunk.text };
-      } else usage = chunk.usage;
+      } else if (chunk.type === 'usage') usage = chunk.usage;
+      else truncated = true;
     }
     const finalUsage = usage ?? {
       promptTokens: estimateTokens(system + user),
@@ -818,6 +839,6 @@ Return JSON {"query": string, "keywords": string[]}:
       totalTokens: estimateTokens(system + user) + estimateTokens(text),
     };
     this.ctx.recordUsage('rag', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started });
-    yield { type: 'done', usage: finalUsage, model: llm.model };
+    yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };
   }
 }
