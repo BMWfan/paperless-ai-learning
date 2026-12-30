@@ -123,7 +123,8 @@ export class CalendarScanner {
 }
 
 function monthsAgo(months: number, now = new Date()): string {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, now.getUTCDate()));
+  // Start from the local calendar day, then use UTC only for date-only arithmetic.
+  const d = new Date(Date.UTC(now.getFullYear(), now.getMonth() - months, now.getDate()));
   return d.toISOString().slice(0, 10);
 }
 
