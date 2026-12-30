@@ -12,6 +12,7 @@ import { wrapError } from './openai.js';
 import { parseNdjson, ThinkFilter } from './stream.js';
 import { estimateTokens } from './tokens.js';
 import {
+  addUsage,
   AiError,
   type ChatMessage,
   type CompletionOptions,
@@ -132,10 +133,17 @@ export class OllamaClient implements LlmClient {
   async complete(messages: ChatMessage[], opts: CompletionOptions = {}): Promise<CompletionResult> {
     const started = Date.now();
     let res = await this.chat(messages, opts);
+    let spent = usage(res);
     if (!res.message?.content?.trim() && res.done_reason === 'length' && !this.thinks && this.opts.think !== 'off') {
       // The token limit was used up by thinking – retry once with room for it.
       thinkingModels.add(this.key);
-      res = await this.chat(messages, opts);
+      try {
+        res = await this.chat(messages, opts);
+        spent = addUsage(spent, usage(res));
+      } catch (err) {
+        if (err instanceof AiError && spent.totalTokens) err.info.usage = spent;
+        throw err;
+      }
     }
     let text = res.message?.content ?? '';
     if (!text.trim() && res.message?.thinking && (opts.json || opts.jsonSchema)) {
@@ -149,9 +157,11 @@ export class OllamaClient implements LlmClient {
     if (!text.trim() && res.done_reason === 'length') {
       throw new AiError(
         'The model used its whole output budget before answering – usually for thinking. Increase "Answer tokens" in Settings → AI provider → Advanced or choose a model that thinks less.',
+        false,
+        { usage: spent },
       );
     }
-    return { text, usage: usage(res), model: res.model ?? this.model, durationMs: Date.now() - started, truncated: res.done_reason === 'length' };
+    return { text, usage: spent, model: res.model ?? this.model, durationMs: Date.now() - started, truncated: res.done_reason === 'length' };
   }
 
   private async chat(messages: ChatMessage[], opts: CompletionOptions): Promise<OllamaChatResponse> {

@@ -59,7 +59,12 @@ export interface EmbeddingClient {
 
 export const emptyUsage = (): Usage => ({ promptTokens: 0, completionTokens: 0, totalTokens: 0 });
 
+export const addUsage = (a: Usage, b: Usage | undefined): Usage =>
+  b ? { promptTokens: a.promptTokens + b.promptTokens, completionTokens: a.completionTokens + b.completionTokens, totalTokens: a.totalTokens + b.totalTokens } : a;
+
 export interface AiErrorInfo {
+  /** Reported usage of responses received before an error. */
+  usage?: Usage;
   /** HTTP status of the provider's response. */
   status?: number;
   /** Too many requests: waiting helps (unlike an exhausted quota). */

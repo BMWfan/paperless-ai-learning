@@ -9,7 +9,7 @@
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { QUOTA_EXHAUSTED } from '../util/http.js';
-import { AiError, type ChatMessage, type CompletionOptions, type CompletionResult, type LlmClient, type StreamChunk, type Usage } from './types.js';
+import { addUsage, AiError, emptyUsage, type ChatMessage, type CompletionOptions, type CompletionResult, type LlmClient, type StreamChunk, type Usage } from './types.js';
 
 export const ANTHROPIC_BASE = 'https://api.anthropic.com';
 
@@ -130,6 +130,7 @@ export class AnthropicClient implements LlmClient {
 
   async complete(messages: ChatMessage[], opts: CompletionOptions = {}): Promise<CompletionResult> {
     const started = Date.now();
+    let spent = emptyUsage();
     for (let attempt = 0; attempt < 5; attempt++) {
       const params = this.params(messages, opts);
       let message: Anthropic.Message;
@@ -138,11 +139,18 @@ export class AnthropicClient implements LlmClient {
         message = await this.client.messages.stream(params, this.requestOptions(opts)).finalMessage();
       } catch (err) {
         if (this.adapt(err, params)) continue;
-        throw wrapAnthropicError(err);
+        const wrapped = wrapAnthropicError(err);
+        if (wrapped instanceof AiError && spent.totalTokens) wrapped.info.usage = spent;
+        throw wrapped;
       }
+      spent = addUsage(spent, toUsage(message.usage));
       const text = message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-      if (message.stop_reason === 'refusal') throw new AiError(`Model refused${text ? `: ${text}` : ' the request'}`);
-      if (message.stop_reason === 'model_context_window_exceeded' && !text.trim()) throw contextExceeded();
+      if (message.stop_reason === 'refusal') throw new AiError(`Model refused${text ? `: ${text}` : ' the request'}`, false, { usage: spent });
+      if (message.stop_reason === 'model_context_window_exceeded' && !text.trim()) {
+        const err = contextExceeded();
+        err.info.usage = spent;
+        throw err;
+      }
       if (!text.trim() && message.stop_reason === 'max_tokens') {
         // Thinking used up max_tokens before the answer started: retry once with room for it.
         if (!this.caps.thinks) {
@@ -151,11 +159,13 @@ export class AnthropicClient implements LlmClient {
         }
         throw new AiError(
           `The model used its whole output budget (${params.max_tokens} tokens) before answering – usually for thinking. Increase "Answer tokens" in Settings → AI provider → Advanced.`,
+          false,
+          { usage: spent },
         );
       }
       return {
         text,
-        usage: toUsage(message.usage),
+        usage: spent,
         model: message.model ?? this.model,
         durationMs: Date.now() - started,
         truncated: message.stop_reason === 'max_tokens' || message.stop_reason === 'model_context_window_exceeded',
