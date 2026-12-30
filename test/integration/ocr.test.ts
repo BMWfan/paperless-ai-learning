@@ -561,7 +561,13 @@ describe('OCR-only write-back consent', () => {
     hh.paperless.addDocument({ id: 41, title: 'Queued with write-back off', content: GARBAGE });
     hh.paperless.addDocument({ id: 42, title: 'Explicit local-only', content: GARBAGE });
     hh.paperless.addDocument({ id: 43, title: 'Enabled mid-OCR', content: GARBAGE });
+    hh.paperless.addDocument({ id: 44, title: 'Read-start off', content: GARBAGE });
+    hh.paperless.addDocument({ id: 45, title: 'Disabled mid-OCR', content: GARBAGE });
+    hh.paperless.addDocument({ id: 46, title: 'Existing distinct consent', content: GARBAGE });
     const headers = hh.apiKeyHeaders();
+    const invalid = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [41], allowWriteBack: false } });
+    expect(invalid.statusCode).toBe(400);
+    expect(hh.ocrEngine.calls).toHaveLength(0);
     hh.engine.pause();
     await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [41], ocrOnly: true } });
     hh.ctx.config.update({ ocr: { writeBack: true } });
@@ -578,7 +584,35 @@ describe('OCR-only write-back consent', () => {
     });
     await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [43], ocrOnly: true } });
     await hh.engine.drain(10_000);
-    for (const id of [41, 42, 43]) {
+    // Accepted while enabled, but disabled before the OCR worker starts, then re-enabled mid-OCR.
+    hh.engine.pause();
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [44], ocrOnly: true } });
+    hh.ctx.config.update({ ocr: { writeBack: false } });
+    vi.spyOn(hh.ocrEngine, 'run').mockImplementationOnce(async (...args) => {
+      const result = await actual(...args);
+      hh.ctx.config.update({ ocr: { writeBack: true } });
+      return result;
+    });
+    hh.engine.resume();
+    await hh.engine.drain(10_000);
+    // Consent revoked before the eventual native write.
+    vi.spyOn(hh.ocrEngine, 'run').mockImplementationOnce(async (...args) => {
+      const result = await actual(...args);
+      hh.ctx.config.update({ ocr: { writeBack: false } });
+      return result;
+    });
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [45], ocrOnly: true } });
+    await hh.engine.drain(10_000);
+    // A prior write-enabled job cannot be silently acknowledged as a second local-only request.
+    hh.ctx.config.update({ ocr: { writeBack: true } });
+    hh.engine.pause();
+    expect(hh.engine.enqueue(46, { source: 'ocr', ocr: true, ocrOnly: true })).toBe(true);
+    const conflict = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [46], ocrOnly: true, allowWriteBack: false } });
+    expect(conflict.json()).toMatchObject({ queued: 0, notQueued: 1 });
+    hh.engine.resume();
+    await hh.engine.drain(10_000);
+    expect(hh.paperless.patches(46).map((p) => p.body)).toEqual([{ content: OCR_TEXT }]);
+    for (const id of [41, 42, 43, 44, 45]) {
       expect(hh.paperless.patches(id)).toHaveLength(0);
       expect(hh.ctx.repos.ocr.result(id)).toMatchObject({ status: 'done', written_back: 0, text: OCR_TEXT });
     }

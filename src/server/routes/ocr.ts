@@ -102,6 +102,7 @@ export const ocrRoutes =
         },
       },
       async (req) => {
+        if (!req.body.ocrOnly && req.body.allowWriteBack !== undefined) throw new HttpProblem(400, 'allowWriteBack is only valid for OCR-only requests');
         await requireOcr();
         if (!ctx.cfg.setupCompleted || !ctx.paperlessConfigured()) throw new HttpProblem(409, 'Paperless-ngx is not configured yet');
         if (!req.body.ocrOnly && !ctx.isConfigured()) throw new HttpProblem(409, 'AI provider is not configured; use OCR-only or configure AI');
@@ -110,9 +111,14 @@ export const ocrRoutes =
         for (const id of ids) {
           const previous = req.body.ocrOnly ? ctx.repos.ocr.result(id) : null;
           if (previous?.written_back && !previous.reverted_at) continue; // preserve the original undo record
-          engine.enqueue(id, { source: 'ocr', force: true, ocr: true, ocrOnly: req.body.ocrOnly, ocrWriteBack: req.body.ocrOnly ? ctx.cfg.ocr.writeBack && req.body.allowWriteBack !== false : undefined });
-          const jobs = engine.ocrJobs();
-          if ((jobs.queued.has(id) || jobs.running.has(id)) && jobs.only.has(id) === req.body.ocrOnly) queued++;
+          const accepted = engine.enqueue(id, { source: 'ocr', force: true, ocr: true, ocrOnly: req.body.ocrOnly, ocrWriteBack: req.body.allowWriteBack });
+          if (req.body.ocrOnly) {
+            // Never acknowledge another caller's already queued OCR-only job as consent for this request.
+            if (accepted) queued++;
+          } else {
+            const jobs = engine.ocrJobs();
+            if ((jobs.queued.has(id) || jobs.running.has(id)) && !jobs.only.has(id)) queued++;
+          }
         }
         if (queued) log.info(`OCR requested for ${queued} document(s)`);
         return { queued, notQueued: ids.length - queued, ...status() };

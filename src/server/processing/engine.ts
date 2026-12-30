@@ -325,7 +325,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
       if (job && !job.ocrOnly && !opts.ocrOnly && opts.ocr && !job.ocr) Object.assign(job, { ocr: true, force: true, source: opts.source });
       return false;
     }
-    this.queue.push({ documentId, ...opts });
+    this.queue.push({ documentId, ...opts, ...(opts.ocrOnly ? { ocrWriteBack: this.ctx.cfg.ocr.writeBack && opts.ocrWriteBack !== false } : {}) });
     this.queued.add(documentId);
     queueMicrotask(() => this.pump());
     return true;
