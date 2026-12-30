@@ -23,6 +23,11 @@ def fixture(major):
             {"type": "volume", "source": name, "target": mount} for name, mount in volumes]}
         for name, _ in volumes:
             config["volumes"][name] = {"name": f"{project}_{name}"}
+    for name in ("redis", "mock-ai"):
+        config["services"][name] = {"networks": {"fixture": {}}}
+    if major == "18":
+        for name in ("init", "ai", "runner"):
+            config["services"][name]["image"] = f"paperless-ai-v4-pg18-e2e:{project}"
     config["services"]["db"]["image"] = f"postgres:{major}.6-alpine"
     config["services"]["paperless"]["environment"] = {
         "PAPERLESS_DBENGINE": "postgresql", "PAPERLESS_DBHOST": "db",
@@ -77,6 +82,24 @@ class FixtureIsolationTests(unittest.TestCase):
         with patch("verify_postgres_fixture.compose", return_value="180005\n"):
             with self.assertRaises(ValueError):
                 verify_live("18", "postgres:18.6-alpine")
+
+    def test_unused_inherited_volume_and_network_must_be_owned(self):
+        config, project = fixture("18")
+        config["volumes"]["database"] = {"name": project + "_database"}
+        verify_layout(config, "18", project)
+        config["volumes"]["database"]["name"] = "paperless-ai-v4-e2e_database"
+        with self.assertRaises(ValueError):
+            verify_layout(config, "18", project)
+        config["volumes"]["database"]["name"] = project + "_database"
+        config["networks"]["unused"] = {"name": "paperless-ai-v4-e2e_fixture"}
+        with self.assertRaises(ValueError):
+            verify_layout(config, "18", project)
+
+    def test_reject_shared_pg16_app_image(self):
+        config, project = fixture("18")
+        config["services"]["ai"]["image"] = "paperless-ai-v4-e2e:local"
+        with self.assertRaises(ValueError):
+            verify_layout(config, "18", project)
 
     def test_reject_external_network(self):
         config, project = fixture("18")

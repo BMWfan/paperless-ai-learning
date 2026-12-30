@@ -18,9 +18,22 @@ def verify_layout(config, major, project):
             "unexpected fixture project")
     require(config.get("name") == project, "resolved project differs")
     services = config["services"]
+    require(set(services) == {"db", "redis", "paperless", "mock-ai", "init", "ai", "runner"},
+            "unexpected fixture services")
+    if major == "18":
+        require(all(services[s].get("image") == f"paperless-ai-v4-pg18-e2e:{project}"
+                    for s in ("init", "ai", "runner")), "PG18 app image is not isolated")
     db = services["db"]
     require(re.fullmatch(rf"postgres:{major}\.[0-9]+-alpine", db["image"]),
             "unexpected PostgreSQL image")
+    allowed_volumes = {"database", "documents", "paperless-data", "ai-data", "fixture-state"}
+    if major == "18":
+        allowed_volumes.add("database18")
+    require(set(config["volumes"]) <= allowed_volumes, "unexpected named volumes")
+    for source, v in config["volumes"].items():
+        require(not v.get("external") and v.get("name") == f"{project}_{source}",
+                "non-project-owned named volume")
+        require(not v.get("driver_opts"), "unexpected volume driver options")
     expected = {
         "db": ("database18" if major == "18" else "database",
                "/var/lib/postgresql" if major == "18" else "/var/lib/postgresql/data"),
@@ -45,8 +58,10 @@ def verify_layout(config, major, project):
             require(not v.get("driver_opts"), "unexpected volume driver options")
         if service == "db":
             require(len(mounts) == 1, "unexpected database mount")
+    require(set(config["networks"]) == {"fixture"}, "unexpected top-level network")
     require(config["networks"]["fixture"].get("internal") is True
             and not config["networks"]["fixture"].get("external")
+            and not config["networks"]["fixture"].get("driver_opts")
             and config["networks"]["fixture"].get("name") == f"{project}_fixture",
             "non-isolated fixture network")
     require(all(set(s.get("networks", {})) == {"fixture"} for s in services.values()),
@@ -57,7 +72,7 @@ def verify_layout(config, major, project):
 
 
 def compose(*args):
-    return subprocess.check_output(["docker", "compose", *args], text=True)
+    return subprocess.check_output(["docker", "compose", *args], text=True, stderr=subprocess.PIPE)
 
 
 def verify_live(major, image):

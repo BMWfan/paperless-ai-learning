@@ -105,7 +105,9 @@ Compose examples both bundle PostgreSQL 18 (Compose blob SHAs
 `705432b67cd20409f19c79b6b27ceaa347ced438` and `705432b67cd20409f19c79b6b27ceaa347ced438`, respectively). The optional overlay
 `docker-compose.test.pg18.yml` selects `postgres:18.6-alpine` and the
 PostgreSQL 18 parent-directory mount. It uses a distinct database volume and
-a distinct project name for **all** media, ngx and Learning volumes. This
+a distinct project name for **all** media, ngx and Learning volumes. Its three
+app services also use a PG18 project-specific image tag to avoid retagging the
+PG16 application image. This
 is a fresh counterpart, not an in-place major database migration; the existing
 PG16 pin and retained project are unchanged. PostgreSQL 19 is not qualified.
 
