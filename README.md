@@ -49,7 +49,9 @@ Works with **Paperless-ngx 2.x and 3.x**, OpenAI, Anthropic (Claude), **Ollama (
 | **History with undo** | **Settings** |
 | ![History](docs/screenshots/history.png) | ![Settings](docs/screenshots/settings.png) |
 
-Release notes: [GitHub Releases](https://github.com/clusterzx/paperless-ai/releases).
+Release notes and update checks for this fork: [Paperless-AI Learning releases](https://github.com/BMWfan/paperless-ai-learning/releases).
+
+The app checks only this fork's published releases at most every six hours. Builds with a stable version use stable releases; explicitly tagged preview builds also consider published Learning release candidates. It never downloads or installs an update. Local/development builds without a supplied release version retain the source version; set `PAPERLESS_AI_RELEASE_VERSION` to the exact installed release tag only when that identity is known (for example `v4.4.0-learning-v2.6`). Do not change the setting to simulate a newer installation. No database migration is needed. A revert of the update-check change restores the prior behavior.
 
 ## 🐳 Installation
 
