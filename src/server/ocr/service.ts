@@ -85,6 +85,8 @@ export class OcrService {
       pageOrientation: o.autoRotate,
       textlineOrientation: true,
       minScore: 0.5,
+      // For the PP-OCRv5 accurate preset, favor lower retained CPU memory over throughput.
+      memoryArena: o.quality !== 'accurate',
     };
   }
 

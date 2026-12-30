@@ -32,6 +32,29 @@ const GOOD = 'Sehr geehrte Damen und Herren, anbei erhalten Sie die Abrechnung f
 const GARBAGE = "Rchng Nr . l2O4 ; ' ~ | ] Mlrmstr Kpp l . ii| ,, Btrg : 4l2 ,8O EUR ~ _ ' | ; ° ¬ l1 I | ' . -- ' ; :";
 const OCR_TEXT = 'Rechnung Nr. 4711 der Stadtwerke Musterstadt über 106,72 EUR vom 03.11.2026';
 
+describe('OCR worker memory configuration', () => {
+  it('disables the CPU arena for the accurate preset only', async () => {
+    const hh = await harness({ config: { ocr: { enabled: true, quality: 'balanced' } } });
+    const { OcrService } = await import('../../src/server/ocr/service.js');
+    const choices: (boolean | undefined)[] = [];
+    const service = new OcrService(hh.ctx, (options) => {
+      choices.push(options.memoryArena);
+      return hh.ocrEngine;
+    });
+    try {
+      const engine = () => (service as unknown as { getEngine(): unknown }).getEngine();
+      engine();
+      hh.ctx.config.update({ ocr: { quality: 'accurate' } });
+      engine();
+      hh.ctx.config.update({ ocr: { quality: 'balanced' } });
+      engine();
+      expect(choices).toEqual([true, false, true]);
+    } finally {
+      await service.stop();
+    }
+  });
+});
+
 describe('automatic OCR before the AI analysis', () => {
   it('reads documents without or with garbled text in "poor" mode and analyses the OCR text', async () => {
     const hh = await harness({ config: { ocr: { enabled: true, mode: 'poor' } } });

@@ -41,6 +41,8 @@ export interface PipelineOptions {
   /** Drop recognised lines below this confidence (0…1). */
   minScore: number;
   db?: Partial<DbOptions>;
+  /** Keep ONNX Runtime's CPU memory arena (default true). Disable for large models to avoid retaining buffers for differing page sizes. */
+  memoryArena?: boolean;
 }
 
 export interface PageResult {
@@ -114,6 +116,9 @@ export class OcrPipeline {
       graphOptimizationLevel: 'all',
       executionMode: 'sequential',
       logSeverityLevel: 3,
+      // OCR has variable page and text-line dimensions; avoid retaining memory patterns for each size.
+      enableMemPattern: false,
+      enableCpuMemArena: opts.memoryArena ?? true,
     };
 
     // Pick the first provider that can load the detector, then use it for all models.
