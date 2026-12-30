@@ -97,9 +97,54 @@ docker compose -p paperless-ai-v4-e2e -f docker-compose.test.yml down -v --remov
 Never prune Docker globally, change the managed storage driver, or reset the
 older `paperless-ai-e2e` stack using this branch.
 
+### PostgreSQL 18 qualification (#114)
+
+The official [ngx 3.4.2](https://github.com/paperless-ngx/paperless-ngx/blob/v3.4.2/docker/compose/docker-compose.postgres.yml)
+and [3.5.1](https://github.com/paperless-ngx/paperless-ngx/blob/v3.5.1/docker/compose/docker-compose.postgres.yml)
+Compose examples both bundle PostgreSQL 18 (Compose blob SHAs
+`705432b67cd20409f19c79b6b27ceaa347ced438` and `705432b67cd20409f19c79b6b27ceaa347ced438`, respectively). The optional overlay
+`docker-compose.test.pg18.yml` selects `postgres:18.6-alpine` and the
+PostgreSQL 18 parent-directory mount. It uses a distinct database volume and
+a distinct project name for **all** media, ngx and Learning volumes. This
+is a fresh counterpart, not an in-place major database migration; the existing
+PG16 pin and retained project are unchanged. PostgreSQL 19 is not qualified.
+
+Use a new empty PG18 project (never reuse the PG16 name). For a local
+disposable run, first verify that the resolved configuration belongs to this
+project and that no containers, networks or volumes for this project exist.
+Do not start a fresh test on partial retained state:
+
+```bash
+set -euo pipefail
+export COMPOSE_PROJECT_NAME=paperless-ai-v4-pg18-e2e
+export COMPOSE_FILE=docker-compose.test.yml:docker-compose.test.pg18.yml
+export EXPECTED_POSTGRES_MAJOR=18
+export TEST_AI_PORT=0
+docker compose config --format json | python3 tests/v4/verify_postgres_fixture.py
+containers="$(docker ps -aq --filter label=com.docker.compose.project="$COMPOSE_PROJECT_NAME")" || exit 1
+volumes="$(docker volume ls -q --filter name="$COMPOSE_PROJECT_NAME")" || exit 1
+networks="$(docker network ls -q --filter name="$COMPOSE_PROJECT_NAME")" || exit 1
+test -z "$containers$volumes$networks" || exit 1
+docker compose up -d --build --wait --wait-timeout 600 ai
+python3 tests/v4/verify_postgres_fixture.py --live
+docker compose run --rm --no-deps runner
+```
+
+CI exercises the PG18 and PG16 variants with independent names and fresh
+matching volume sets, including native ingestion, typed custom fields,
+workflow provenance, Learning, app restart and the official ngx 3.4.2→3.5.1
+upgrade using each database major. The guard compares PostgreSQL's actual
+version through the ngx Django connection and the DB container. A rollback
+of this **fresh-fixture qualification** simply stops the PG18 project and
+uses the unchanged PG16 project; never attach PG18 volumes to PG16. A
+retained-volume major migration and rollback (logical dump/restore, paired
+media/Learning snapshots and restore verification) are **not** authorized by
+this overlay and would require separate evidence before changing the pinned
+default. No production migration is implied.
+
 ## CI qualification and version upgrades
 
-`learning-e2e.yml` checks an unchanged 3.5.1 image and a separate 3.4.2 fixture
+`learning-e2e.yml` checks an unchanged 3.5.1 image and a separate 3.4.2 fixture for each PostgreSQL major
 upgraded to 3.5.1 with its own database/media volumes retained. It restarts the
 real app to check persisted pending/confirmed learning. The workflow uses no
 external model secrets and cannot publish images. The baseline passed at `baa6628` in [run 44465414428](https://github.com/BMWfan/paperless-ai/actions/runs/44465414428);
