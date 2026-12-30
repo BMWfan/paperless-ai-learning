@@ -381,3 +381,85 @@ describe('OCR page API', () => {
     await service.stop();
   });
 });
+
+describe('manual OCR-only operation', () => {
+  it('reads with no configured AI provider and changes only native text, not classification state', async () => {
+    const hh = await harness({ config: { ai: { provider: 'openai', openai: { apiKey: '' } }, ocr: { enabled: true, mode: 'manual' } } });
+    expect(hh.ctx.isConfigured()).toBe(false);
+    hh.paperless.addDocument({ id: 21, title: 'Original title', content: '', tags: [], page_count: 1 });
+    const before = hh.ctx.repos.documents.get(21);
+    const headers = hh.apiKeyHeaders();
+    expect((await hh.inject({ method: 'POST', url: '/api/ocr/assess', headers })).statusCode).toBe(202);
+    await hh.ocr.assessArchive();
+    const res = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [21, 21], ocrOnly: true } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ queued: 1, notQueued: 0 });
+    await hh.engine.drain(10_000);
+    expect(hh.ocrEngine.calls).toHaveLength(1);
+    expect(hh.paperless.docs.get(21)).toMatchObject({ title: 'Original title', content: OCR_TEXT, tags: [] });
+    expect(hh.paperless.patches(21).map((p) => p.body)).toEqual([{ content: OCR_TEXT }]);
+    expect(hh.ctx.repos.documents.get(21)).toEqual(before);
+    expect(hh.ctx.repos.ocr.result(21)).toMatchObject({ status: 'done', written_back: 1 });
+    expect(hh.llm.requests).toHaveLength(0);
+    const normal = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [21] } });
+    expect(normal.statusCode).toBe(409);
+  });
+
+  it('never promotes or replaces waiting jobs with a conflicting OCR/classification mode', async () => {
+    const hh = await harness({ config: { ocr: { enabled: true, mode: 'manual', writeBack: false } } });
+    hh.paperless.addDocument({ id: 22, title: 'Already waiting', content: '' });
+    hh.paperless.addDocument({ id: 23, title: 'Only OCR', content: '' });
+    hh.engine.pause();
+    const headers = hh.apiKeyHeaders();
+    hh.engine.enqueue(22, { source: 'manual', force: true });
+    const refused = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [22], ocrOnly: true } });
+    expect(refused.json()).toMatchObject({ queued: 0, notQueued: 1 });
+    const only = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [23], ocrOnly: true } });
+    expect(only.json()).toMatchObject({ queued: 1, notQueued: 0 });
+    const normal = await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [23] } });
+    expect(normal.json()).toMatchObject({ queued: 0, notQueued: 1 });
+    expect(hh.engine.ocrJobs().only).toEqual(new Set([23]));
+    hh.engine.resume();
+    await hh.engine.drain(10_000);
+    expect(hh.ocrEngine.calls).toHaveLength(1);
+    expect(hh.ctx.repos.documents.get(23)).toBeFalsy();
+    expect(hh.paperless.docs.get(23)?.title).toBe('Only OCR');
+  });
+
+  it('respects native change permission and failed OCR cannot fall through to AI', async () => {
+    const hh = await harness({ config: { ocr: { enabled: true, mode: 'manual' } } });
+    hh.paperless.addDocument({ id: 24, title: 'Read only', user_can_change: false, content: GOOD });
+    hh.paperless.addDocument({ id: 25, title: 'OCR failed', content: GOOD });
+    hh.ocrEngine.error = new Error('synthetic OCR failure');
+    const before = [hh.ctx.repos.documents.get(24), hh.ctx.repos.documents.get(25)];
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers: hh.apiKeyHeaders(), payload: { ids: [24, 25], ocrOnly: true } });
+    await hh.engine.drain(10_000);
+    expect(hh.ocrEngine.calls).toHaveLength(1);
+    expect(hh.llm.requests).toHaveLength(0);
+    expect(hh.paperless.patches(24)).toHaveLength(0);
+    expect(hh.paperless.patches(25)).toHaveLength(0);
+    expect(hh.ctx.repos.ocr.result(25)).toMatchObject({ status: 'failed' });
+    expect([hh.ctx.repos.documents.get(24), hh.ctx.repos.documents.get(25)]).toEqual(before);
+  });
+
+  it('keeps bounded partial OCR results for inspection, never overwriting or applying them', async () => {
+    const hh = await harness({ config: { ocr: { enabled: true, mode: 'manual', maxPages: 1 } } });
+    const doc = hh.paperless.addDocument({ id: 26, title: 'Long document', content: '', page_count: 3 });
+    const actualRun = hh.ocrEngine.run.bind(hh.ocrEngine);
+    vi.spyOn(hh.ocrEngine, 'run').mockImplementationOnce(async (...args) => {
+      const result = await actualRun(...args);
+      return { ...result, totalPages: 3 };
+    });
+    const headers = hh.apiKeyHeaders();
+    await hh.inject({ method: 'POST', url: '/api/ocr/run', headers, payload: { ids: [26], ocrOnly: true } });
+    await hh.engine.drain(10_000);
+    expect(hh.ocrEngine.calls[0].render.maxPages).toBe(1);
+    expect(hh.ctx.repos.ocr.result(26)).toMatchObject({ status: 'done', kept_original: 1, written_back: 0, pages: 1, total_pages: 3 });
+    expect(hh.paperless.docs.get(26)?.content).toBe(doc.content);
+    expect(hh.paperless.patches(26)).toHaveLength(0);
+    const result = await hh.inject({ method: 'POST', url: '/api/ocr/documents/26/apply', headers });
+    expect(result.statusCode).toBeGreaterThanOrEqual(400);
+    expect(hh.paperless.patches(26)).toHaveLength(0);
+    expect(hh.llm.requests).toHaveLength(0);
+  });
+});

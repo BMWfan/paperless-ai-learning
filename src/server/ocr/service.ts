@@ -138,6 +138,7 @@ export class OcrService {
   storedText(doc: PaperlessDocument): string | null {
     const r = this.ctx.repos.ocr.result(doc.id);
     if (!r || r.status !== 'done' || r.reverted_at || r.kept_original || !r.text) return null;
+    if (r.pages !== null && r.total_pages !== null && r.pages < r.total_pages) return null;
     if (r.written_back) return r.written_modified === (doc.modified ?? null) ? r.text : null;
     return r.source_modified === (doc.modified ?? null) ? r.text : null;
   }
@@ -191,7 +192,7 @@ export class OcrService {
       const pages = doc.page_count ?? result.totalPages;
       const before = assessText(doc.content, pages, this.cfg.poorBelow);
       const after = assessText(text, pages, this.cfg.poorBelow);
-      const better = chars >= 20 && (before.level === 'missing' || after.score > before.score);
+      const better = result.pages.length === result.totalPages && chars >= 20 && (before.level === 'missing' || after.score > before.score);
       repo.saveResult(doc.id, {
         text,
         chars,
@@ -209,7 +210,7 @@ export class OcrService {
       log.info(
         `OCR of document ${doc.id}: ${result.pages.length} page(s)${truncated}, ${text.length} characters, ` +
           `confidence ${(result.meanScore * 100).toFixed(0)} %, ${(result.durationMs / 1000).toFixed(1)}s on ${result.provider.toUpperCase()}, ` +
-          `text quality ${before.score} → ${after.score}${better ? '' : ' – not better, the existing text is kept'}`,
+          `text quality ${before.score} → ${after.score}${better ? '' : truncated ? ' – partial result, the existing text is kept' : ' – not better, the existing text is kept'}`,
       );
 
       let current = doc;
@@ -237,6 +238,7 @@ export class OcrService {
     const r = repo.result(documentId);
     if (!r || r.status !== 'done' || !r.text) throw new UserError('There is no OCR result for this document');
     if (r.written_back && !r.reverted_at) throw new UserError('The OCR text is already saved in Paperless');
+    if (r.pages !== null && r.total_pages !== null && r.pages < r.total_pages) throw new UserError('Partial OCR text cannot replace the complete document; rerun OCR without the page limit');
     const client = this.ctx.paperless();
     const doc = await client.getDocument(documentId);
     const updated = await client.updateDocument(documentId, { content: r.text });
@@ -280,7 +282,7 @@ export class OcrService {
   /** Re-assess when the last run is old (called when the OCR page is opened). */
   assessIfStale(): void {
     const last = this.ctx.repos.kv.get<number>('ocr_assessed_at') ?? 0;
-    if (!this.assessing && this.ctx.isConfigured() && Date.now() - last > ASSESS_INTERVAL_MS) void this.assessArchive();
+    if (!this.assessing && this.ctx.cfg.setupCompleted && this.ctx.paperlessConfigured() && Date.now() - last > ASSESS_INTERVAL_MS) void this.assessArchive();
   }
 
   private async doAssess(full: boolean): Promise<void> {

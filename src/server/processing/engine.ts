@@ -30,6 +30,8 @@ export interface EnqueueOptions {
   prompt?: string;
   /** Read the document with OCR first, whatever the automatic OCR mode says. */
   ocr?: boolean;
+  /** Manual OCR request only: no classifier or processing state changes. */
+  ocrOnly?: boolean;
 }
 
 /** Reason of documents skipped for missing text – they are picked up again once automatic OCR is enabled. */
@@ -301,20 +303,23 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
    * OCR runs requested on the OCR page: waiting in the queue, or taken from it and not finished
    * yet (being read, analysed, or between the two – there is no gap where a job is not listed).
    */
-  ocrJobs(): { queued: Set<number>; running: Set<number> } {
+  ocrJobs(): { queued: Set<number>; running: Set<number>; only: Set<number> } {
     return {
       queued: new Set(this.queue.filter((j) => j.ocr).map((j) => j.documentId)),
       running: new Set([...this.running.values()].filter((j) => j.ocr).map((j) => j.documentId)),
+      only: new Set([...this.queue, ...this.running.values()].filter((j) => j.ocrOnly).map((j) => j.documentId)),
     };
   }
 
   /** Queue a document. Returns false if it is already queued or being processed. */
   enqueue(documentId: number, opts: EnqueueOptions): boolean {
+    if (opts.ocrOnly && (!opts.ocr || opts.source !== 'ocr')) return false;
     if (this.active.has(documentId)) return false;
     if (this.queued.has(documentId)) {
       // Already waiting: an OCR request upgrades the queued job instead of being dropped.
       const job = this.queue.find((j) => j.documentId === documentId);
-      if (job && opts.ocr && !job.ocr) Object.assign(job, { ocr: true, force: true, source: opts.source });
+      // Never silently upgrade or replace an explicit OCR-only job with classification (or vice versa).
+      if (job && !job.ocrOnly && !opts.ocrOnly && opts.ocr && !job.ocr) Object.assign(job, { ocr: true, force: true, source: opts.source });
       return false;
     }
     this.queue.push({ documentId, ...opts });
@@ -342,11 +347,14 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
         this.pump();
       }, wait);
       this.cooldownTimer.unref?.();
-      return;
+      // OCR-only jobs do not depend on the chat provider, but an archive outage still blocks all jobs.
+      if (this.pauseReason === 'archive_unavailable') return;
     }
     const limit = this.ctx.cfg.processing.concurrency;
     while (this.active.size < limit && this.queue.length) {
-      const job = this.queue.shift()!;
+      const index = this.cooldownUntil > Date.now() ? (this.pauseReason === 'archive_unavailable' ? -1 : this.queue.findIndex((j) => j.ocrOnly)) : 0;
+      if (index < 0) break;
+      const job = this.queue.splice(index, 1)[0];
       this.queued.delete(job.documentId);
       const info: ProcessingJob = { documentId: job.documentId, title: null, source: job.source, startedAt: Date.now(), stage: 'loading' };
       this.active.set(job.documentId, info);
@@ -361,7 +369,7 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
             }
             return;
           }
-          if (outcome !== 'failed') this.rateLimitStreak = 0;
+          if (!job.ocrOnly && outcome !== 'failed') this.rateLimitStreak = 0;
           this.emit('job', job.documentId, outcome);
         })
         .finally(() => {
@@ -395,8 +403,40 @@ export class ProcessingEngine extends EventEmitter<{ job: [documentId: number, o
     }
   }
 
+  /** Manual OCR uses the same bounded queue and text/undo service, but never the classifier. */
+  private async runOcrOnly(job: Job, info?: ProcessingJob): Promise<JobOutcome> {
+    const { documentId } = job;
+    let saving = false;
+    try {
+      if (!this.ocr || !this.ctx.cfg.ocr.enabled) throw new Error('OCR is disabled');
+      const doc = await this.ctx.paperless().getDocument(documentId);
+      if (info) info.title = doc.title;
+      if (doc.user_can_change === false || hasProtectedLearning(this.ctx, documentId)) {
+        log.warn(`Skipping OCR-only document ${documentId}: no change permission or confirmed learning protection`);
+        return 'skipped';
+      }
+      if (info) info.stage = 'ocr';
+      await this.ocr.read(doc, {
+        onBeforeWrite: () => { saving = true; },
+        onProgress: (page, pages) => {
+          if (info) info.stage = `ocr ${page}/${pages}`;
+        },
+      });
+      return 'unchanged'; // OCR results are tracked separately; no processing state is modified.
+    } catch (err) {
+      const outage = unreachableService(err);
+      if (!saving && outage?.reason === 'archive_unavailable') {
+        this.startCooldown(outage.reason, outage.retryAfterMs);
+        return 'deferred';
+      }
+      log.warn(`OCR-only document ${documentId} failed: ${describeError(err)}`);
+      return 'failed';
+    }
+  }
+
   /** Process a single document. Never throws. */
   async run(job: Job, info?: ProcessingJob): Promise<JobOutcome> {
+    if (job.ocrOnly) return this.runOcrOnly(job, info);
     const { documentId } = job;
     const repo = this.ctx.repos.documents;
     let doc: PaperlessDocument | undefined;
