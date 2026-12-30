@@ -33,6 +33,44 @@ class WorkflowPolicy(unittest.TestCase):
                     if action == 'actions/download-artifact':
                         self.assertNotIn(step.get('with', {}).get('digest-mismatch', 'error'), ['ignore', 'warn', 'info'])
 
+    def test_node_fixture_major_and_dependency_update_scope(self):
+        dockerfile = (ROOT / 'Dockerfile').read_text()
+        self.assertIn('FROM node:22-bookworm-slim AS build', dockerfile)
+        self.assertIn('FROM node:22-bookworm-slim AS runtime-cpu', dockerfile)
+        self.assertIn('COPY --from=node:22-bookworm-slim /usr/local/bin/node', dockerfile)
+        compose = yaml.load((ROOT / 'docker-compose.test.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertRegex(compose['services']['mock-ai']['image'], r'^node:22(?:[.-]|$)')
+        self.assertRegex(compose['services']['db']['image'], r'^postgres:16(?:[.-]|$)')
+        self.assertEqual(compose['services']['paperless']['environment']['PAPERLESS_DBENGINE'], 'postgresql')
+        dep = yaml.load((ROOT / '.github/dependabot.yml').read_text(), Loader=yaml.BaseLoader)
+        scopes = {(u['package-ecosystem'], u['directory']): u for u in dep['updates']}
+        for key in [('docker', '/'), ('docker-compose', '/')]:
+            node = next(i for i in scopes[key]['ignore'] if i['dependency-name'] == 'node')
+            self.assertEqual(node['update-types'], ['version-update:semver-major'])
+            self.assertNotIn('versions', node)
+        for key in [('docker', '/'), ('docker', '/tests/e2e'), ('docker-compose', '/')]:
+            for ignore in scopes[key].get('ignore', []):
+                self.assertNotIn('versions', ignore)
+        self.assertIn(('npm', '/'), scopes)
+        self.assertIn(('github-actions', '/'), scopes)
+
+    def test_stale_remains_opt_in_issue_only(self):
+        doc = workflow('stale.yml')
+        self.assertEqual(set(doc['on']), {'schedule'})
+        self.assertEqual(doc['permissions'], {'contents': 'read', 'issues': 'write'})
+        step, = doc['jobs']['stale']['steps']
+        self.assertRegex(step['uses'], r'^actions/stale@[0-9a-f]{40}$')
+        options = step['with']
+        self.assertEqual(options['only-issue-labels'], 'stale-opt-in')
+        self.assertEqual(set(options['exempt-issue-labels'].split(',')), {'wontfix', 'bug'})
+        self.assertEqual(options['days-before-issue-stale'], '7')
+        self.assertEqual(options['days-before-issue-close'], '3')
+        self.assertEqual(options['days-before-pr-stale'], '-1')
+        self.assertEqual(options['days-before-pr-close'], '-1')
+        self.assertEqual(options['remove-pr-stale-when-updated'], 'false')
+        self.assertEqual(options['repo-token'], '${{ github.token }}')
+        self.assertNotEqual(options.get('delete-branch'), 'true')
+
     def test_automatic_build_cannot_publish(self):
         doc = workflow('docker-build-push.yml')
         self.assertEqual(set(doc['on']), {'pull_request', 'push'})

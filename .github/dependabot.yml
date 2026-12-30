@@ -11,28 +11,35 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
-  - package-ecosystem: "npm"
-    directory: "/tests"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
-  - package-ecosystem: "npm"
-    directory: "/.github/scripts"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 3
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    # Node major migrations must qualify build, CPU, CUDA and CI together.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "docker"
     directory: "/tests/e2e"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    # Historical Node/Ollama images reproduce recorded 3.x evidence.
+    # Do not suppress security-only updates via version ranges.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "ollama/ollama"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    # PostgreSQL major upgrades need matched-volume migration qualification.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]

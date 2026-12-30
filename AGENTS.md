@@ -24,21 +24,36 @@ agent. Record any unavailable native steps and retain all project gates.
 
 Changes exclusively to development methodology, agent instructions, internal documentation, or development-only tooling may merge **without a developer prerelease** if they do not modify runtime or shipped artifacts, dependencies, configuration, CI/release workflows, or deployment behavior. Classify based on the complete diff, not the PR label. Applicable specification and verification requirements, independent AI review, passing relevant CI and explicit owner merge approval remain mandatory. Functional or release-affecting changes retain the prerelease-first policy. This exception never authorizes an automatic release, bypass of branch protection, or deployment. If a push-to-default-branch workflow could publish a release, verify and prevent that side effect before merging; otherwise keep the PR open.
 
-## Dependabot updates (owner-approved, 2026-12-30)
+## Dependabot maintenance (owner-approved scope, 2026-12-30)
 
-The owner authorized unattended merges of Dependabot pull requests. This is the
-only exception to the merge approval rules in this file, and such a merge needs
-no developer prerelease. All of these conditions must hold:
+The owner's standing approval covers only reviewed, low-risk Dependabot patch
+and minor dependency updates. For this class alone it replaces separate
+per-PR merge approval and the developer prerelease. It does not authorize
+automatic approval, new agent dispatch, background merge hooks, branch
+protection bypass or permission changes.
 
-- `dependabot[bot]` opened the pull request, and its branch holds only
-  Dependabot's commits and merges of the default branch.
-- It is a patch or minor update. Judge an image digest by the version behind it.
-- Every check on the current head finished without a failure, and at least one
-  successful check exercises the changed files. A skipped check proves nothing.
-- The old version is not pinned on purpose, for example by a recorded
-  measurement, a test or a documented runtime version.
-- The merge cannot publish a release or start a deployment.
+Before merging, record the exact PR head and current base, complete diff,
+eligibility and test/review evidence in the PR:
 
-Merge exactly the checked head commit. Anything else, and every major update,
-goes to the owner with a recommendation. Releases and deployments always keep
-their separate approval.
+- Verify Dependabot opened the PR and that the head contains only its intended
+  dependency update (including the lockfile) and merges of the current default
+  branch; reject unrelated changes or human/agent modifications.
+- Check actual resolved versions, including image tags/digests. Exclude major,
+  deliberately pinned, historical or unqualified runtime changes; changes to
+  workflows, security-sensitive boundaries, release/deployment behavior or
+  permissions also require individual owner approval.
+- All applicable required CI, security, acceptance and independent review gates
+  must pass on the exact head integrated with current main. A missing, pending,
+  failed, cancelled, neutral or skipped required check is not a pass. Explain
+  any non-applicable skip; at least one successful check must exercise the
+  actual change. Complete applicable dependency audits and risk-required
+  independent review; do not treat a bot author or green status as review.
+- Recheck head, base, approval scope and absence of release/deployment side
+  effects immediately before the merge; verify the resulting main CI afterward.
+  Any changed head/base or uncertainty stops the merge until requalified.
+
+For all other updates, request explicit owner approval of the concrete scope
+and apply the normal prerelease-first rules for functional or release-affecting
+changes. The [release policy](docs/release-policy.md) retains all other gates.
+Release publication, registry pushes and deployment always require separate
+approval.

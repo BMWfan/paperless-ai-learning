@@ -19,6 +19,11 @@ negative checks. Diagnose failures and rerun after a correction. Stop repeated
 attempts without progress. Record the exact revision, commands, results, CI
 links, gaps and separate review findings. Keep blocked, skipped, failed and
 passing checks distinct. Only the owner can authorize merge or publication.
+The narrow standing approval for low-risk Dependabot maintenance in
+[AGENTS.md](../AGENTS.md#dependabot-maintenance-owner-approved-scope-2026-12-30)
+does not waive acceptance, CI, security, independent review, exact-head
+verification or protection requirements. No new automatic approvals or
+background hooks are authorized.
 
 Paperless-ngx owns documents, fields and workflow execution. Paperless-AI owns
 learning, review and provider adapters. Verify boundary changes against the

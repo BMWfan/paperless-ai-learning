@@ -11,7 +11,7 @@ release, registry push or deployment. Existing Git tags and images are retained.
 | --- | --- |
 | Pull request | Learning/integration tests, offline policy tests and a container build when its build inputs change. No registry login or push. |
 | Push to main | Learning/integration tests for the actual commit, offline policy checks and relevant build checks. No publishing. |
-| Schedule | No image publishing. The unrelated existing stale workflow is unchanged. |
+| Schedule | No image publishing. The existing opt-in stale workflow remains issue-only. |
 | Published GitHub release | No image push or Discord webhook. |
 | Manual publication | Existing version tag + full tested main commit; explicitly selected latest flag; preflight then owner-approved protected environment. GHCR only. |
 
@@ -62,7 +62,11 @@ No step below has been applied by this change.
    required check unless the filter is removed or a non-skipping wrapper added.
    No force push/deletion; enforce protections for administrators as supported.
    Do not require an impossible self-review from the single repository owner.
-   Record approval of the exact PR head separately before each merge.
+   Record approval of the exact PR head separately before each merge, except
+   for the narrowly scoped standing approval in [AGENTS.md](../AGENTS.md#dependabot-maintenance-owner-approved-scope-2026-12-30).
+   Even within that scope, document the exact head and current-base qualification,
+   required checks and independent risk review before the merge; never bypass
+   protection, create automatic approval hooks or extend publication authority.
 2. Create `ghcr-release` explicitly. Set the repository owner as sole required
    reviewer. For a single owner who dispatches and approves, do not prohibit
    self-review; this is an explicit approval gate, not a four-eyes guarantee.
@@ -105,4 +109,4 @@ To disable publishing, remove/set false `GHCR_PUBLISH_ENABLED` and cancel pendin
 publication jobs (variable changes alone do not cancel a running push). A rollback
 PR can remove the manual workflow while retaining read-only checks. Do not restore
 automatic Nightly/release pushes or Discord as an incidental rollback. Existing
-images/tags remain untouched. Stale automation is a separately pending decision.
+images/tags remain untouched. Stale automation retains the existing opt-in issue policy. Its v11 action update is pinned to the reviewed revision; the scheduled workflow is not dispatched for qualification.
