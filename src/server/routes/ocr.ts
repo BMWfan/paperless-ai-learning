@@ -72,11 +72,11 @@ export const ocrRoutes =
           ocr: resultInfo(a.result),
           job:
             active?.documentId === a.id
-              ? { state: 'running', reading: true, page: active.page, pages: active.pages }
+              ? { state: 'running', reading: true, page: active.page, pages: active.pages, ...(jobs.only.has(a.id) ? { ocrOnly: true } : {}) }
               : jobs.running.has(a.id)
-                ? { state: 'running' }
+                ? { state: 'running', ...(jobs.only.has(a.id) ? { ocrOnly: true } : {}) }
                 : jobs.queued.has(a.id)
-                  ? { state: 'queued' }
+                  ? { state: 'queued', ...(jobs.only.has(a.id) ? { ocrOnly: true } : {}) }
                   : null,
         }));
         return { items, total: list.total, page: list.page, pageSize: list.pageSize, counts: ctx.repos.ocr.counts() };
@@ -87,7 +87,7 @@ export const ocrRoutes =
       '/api/ocr/assess',
       { schema: { body: z.object({ full: z.boolean().optional() }).nullish() } },
       async (req, reply) => {
-        if (!ctx.isConfigured()) throw new HttpProblem(409, 'Paperless-AI is not configured yet');
+        if (!ctx.cfg.setupCompleted || !ctx.paperlessConfigured()) throw new HttpProblem(409, 'Paperless-ngx is not configured yet');
         void ocr.assessArchive({ full: req.body?.full });
         return reply.code(202).send(status());
       },
@@ -97,21 +97,31 @@ export const ocrRoutes =
       '/api/ocr/run',
       {
         schema: {
-          description: 'Read documents with OCR. Afterwards they run through the AI analysis (title, tags, correspondent, …).',
-          body: z.object({ ids: z.array(z.number().int().positive()).max(MAX_BATCH).optional(), filter: z.enum(FILTERS).optional() }),
+          description: 'Read documents with OCR. By default run AI analysis afterwards; ocrOnly skips classification and processing state changes.',
+          body: z.object({ ids: z.array(z.number().int().positive()).max(MAX_BATCH).optional(), filter: z.enum(FILTERS).optional(), ocrOnly: z.boolean().default(false), allowWriteBack: z.boolean().optional() }),
         },
       },
       async (req) => {
+        if (!req.body.ocrOnly && req.body.allowWriteBack !== undefined) throw new HttpProblem(400, 'allowWriteBack is only valid for OCR-only requests');
         await requireOcr();
-        const ids = req.body.ids ?? (req.body.filter ? ctx.repos.ocr.ids(req.body.filter, MAX_BATCH) : []);
+        if (!ctx.cfg.setupCompleted || !ctx.paperlessConfigured()) throw new HttpProblem(409, 'Paperless-ngx is not configured yet');
+        if (!req.body.ocrOnly && !ctx.isConfigured()) throw new HttpProblem(409, 'AI provider is not configured; use OCR-only or configure AI');
+        const ids = [...new Set(req.body.ids ?? (req.body.filter ? ctx.repos.ocr.ids(req.body.filter, MAX_BATCH) : []))];
         let queued = 0;
         for (const id of ids) {
-          engine.enqueue(id, { source: 'ocr', force: true, ocr: true });
-          const jobs = engine.ocrJobs();
-          if (jobs.queued.has(id) || jobs.running.has(id)) queued++;
+          const previous = req.body.ocrOnly ? ctx.repos.ocr.result(id) : null;
+          if (previous?.written_back && !previous.reverted_at) continue; // preserve the original undo record
+          const accepted = engine.enqueue(id, { source: 'ocr', force: true, ocr: true, ocrOnly: req.body.ocrOnly, ocrWriteBack: req.body.allowWriteBack });
+          if (req.body.ocrOnly) {
+            // Never acknowledge another caller's already queued OCR-only job as consent for this request.
+            if (accepted) queued++;
+          } else {
+            const jobs = engine.ocrJobs();
+            if ((jobs.queued.has(id) || jobs.running.has(id)) && !jobs.only.has(id)) queued++;
+          }
         }
         if (queued) log.info(`OCR requested for ${queued} document(s)`);
-        return { queued, ...status() };
+        return { queued, notQueued: ids.length - queued, ...status() };
       },
     );
 
@@ -148,7 +158,9 @@ export const ocrRoutes =
         },
       },
       async (req) => {
-        await ocr.apply(req.params.id);
+        const release = engine.reserveManualOcr(req.params.id);
+        if (!release) throw new HttpProblem(409, 'Another job is waiting or running for this document');
+        try { await ocr.apply(req.params.id); } finally { release(); }
         engine.enqueue(req.params.id, { source: 'ocr', force: true });
         return { ok: true };
       },
@@ -158,7 +170,9 @@ export const ocrRoutes =
       '/api/ocr/documents/:id/revert',
       { schema: { params: z.object({ id: z.coerce.number().int().positive() }) } },
       async (req) => {
-        await ocr.revert(req.params.id);
+        const release = engine.reserveManualOcr(req.params.id);
+        if (!release) throw new HttpProblem(409, 'Another job is waiting or running for this document');
+        try { await ocr.revert(req.params.id); } finally { release(); }
         return { ok: true };
       },
     );

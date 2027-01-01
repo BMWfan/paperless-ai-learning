@@ -51,7 +51,7 @@ function OcrCell({ item }: { item: OcrDocumentItem }) {
     return (
       <Badge tone="info">
         <RefreshCw className="size-3 animate-spin" />
-        {item.job.reading ? `Reading${item.job.pages ? ` page ${item.job.page}/${item.job.pages}` : '…'}` : 'AI analysis…'}
+        {item.job.reading ? `Reading${item.job.pages ? ` page ${item.job.page}/${item.job.pages}` : '…'}` : item.job.ocrOnly ? 'Preparing OCR…' : 'AI analysis…'}
       </Badge>
     );
   }
@@ -115,6 +115,7 @@ function TextModal({
   const data = useAsync((signal) => (id ? get<OcrDocumentText>(`/api/ocr/documents/${id}`, signal) : Promise.resolve(null)), [id]);
   const d = data.data;
   const done = d?.ocr?.status === 'done' && d.ocrText !== null;
+  const partial = Boolean(d?.ocr?.pages != null && d.ocr.totalPages != null && d.ocr.pages < d.ocr.totalPages);
   return (
     <Modal
       open={id !== null}
@@ -127,11 +128,11 @@ function TextModal({
             <Button variant="danger" icon={<Undo2 className="size-4" />} onClick={() => onRevert(d.id)}>
               Restore the text before OCR
             </Button>
-          ) : (
+          ) : !partial ? (
             <Button variant="primary" icon={<Save className="size-4" />} onClick={() => onApply(d.id)}>
               Save OCR text in Paperless
             </Button>
-          )
+          ) : undefined
         ) : undefined
       }
     >
@@ -140,10 +141,10 @@ function TextModal({
         <Skeleton className="h-64" />
       ) : (
         <div className="space-y-4">
-          {d.ocr?.keptOriginal && !d.inPaperless && (
+          {partial && !d.inPaperless && <Alert tone="warn" title="Partial OCR result">This result covers only part of the document. Rerun OCR without the page limit to replace the complete text.</Alert>}
+          {d.ocr?.keptOriginal && !d.inPaperless && !partial && (
             <Alert tone="warn" title="Paperless kept its text">
-              The OCR result did not score better ({d.ocr.scoreAfter}/100) than the existing text ({d.ocr.scoreBefore}/100), so it was not saved and the AI
-              analysed the existing text. If the OCR text is better anyway, save it – the document is then analysed again.
+              The OCR result did not score better ({d.ocr.scoreAfter}/100) than the existing text ({d.ocr.scoreBefore}/100), so it was not saved. If the OCR text is better anyway, save it – that separate action also schedules AI analysis.
             </Alert>
           )}
           <div className="grid gap-4 md:grid-cols-2">
@@ -187,6 +188,7 @@ export default function OcrPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [detail, setDetail] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ocrOnly, setOcrOnly] = useState(false);
 
   const status = useAsync((signal) => get<OcrStatus>('/api/ocr/status', signal), []);
   const list = useAsync((signal) => get<OcrListResponse>(`/api/ocr/documents${qs({ filter, search: q || undefined, page, pageSize })}`, signal), [filter, q, page, pageSize]);
@@ -224,13 +226,13 @@ export default function OcrPage() {
       const writeBack = s?.writeBack ?? true;
       const ok = await confirm({
         title: `Read ${count} document(s) with OCR?`,
-        message: `PaddleOCR reads the documents${writeBack ? ' and replaces their text in Paperless (can be reverted)' : ''}. Afterwards they run through the AI analysis again (title, tags, correspondent, …).`,
+        message: `PaddleOCR reads the documents${writeBack ? ' and may replace their text in Paperless (can be reverted)' : ''}. ${ocrOnly ? 'This OCR request does not classify the documents or change their metadata. Independent automatic processing remains governed by its own settings.' : 'Afterwards they run through the AI analysis again (title, tags, correspondent, …).'}`,
         confirmLabel: 'Start OCR',
       });
       if (!ok) return;
-      const res = await post<{ queued: number }>('/api/ocr/run', body);
+      const res = await post<{ queued: number; notQueued?: number }>('/api/ocr/run', { ...body, ocrOnly, ...(ocrOnly ? { allowWriteBack: writeBack } : {}) });
       setSelected(new Set());
-      toast.success(`${res.queued} document(s) queued for OCR`);
+      toast.success(`${res.queued} document(s) queued for OCR${res.notQueued ? `; ${res.notQueued} not queued (another job or an applied OCR result must be resolved)` : ''}`);
     });
 
   const apply = (id: number) =>
@@ -267,9 +269,13 @@ export default function OcrPage() {
     <Page wide>
       <PageHeader
         title="OCR"
-        description="Find documents whose text is missing or garbled and read them again with PaddleOCR – locally, on CPU or GPU. Afterwards the AI names and tags them."
+        description="Find documents whose text is missing or garbled and read them again with PaddleOCR, with or without AI classification."
         actions={
           <>
+            <Select aria-label="After OCR" value={ocrOnly ? 'only' : 'analyze'} onChange={(e) => setOcrOnly(e.target.value === 'only')} disabled={busy}>
+              <option value="analyze">OCR + AI analysis</option>
+              <option value="only">OCR only</option>
+            </Select>
             <Button variant="ghost" icon={<RefreshCw className={cn('size-4', s?.analysis.running && 'animate-spin')} />} onClick={() => act(() => post('/api/ocr/assess', { full: true }).then(() => undefined))} disabled={busy || s?.analysis.running}>
               Re-check text quality
             </Button>

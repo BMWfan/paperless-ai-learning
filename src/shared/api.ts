@@ -413,7 +413,7 @@ export interface OcrDocumentItem {
   quality: TextQuality;
   ocr: OcrResultInfo | null;
   /** An OCR run requested for this document: `reading` while PaddleOCR reads it, afterwards the AI analysis runs. */
-  job: { state: 'queued' | 'running'; reading?: boolean; page?: number; pages?: number } | null;
+  job: { state: 'queued' | 'running'; reading?: boolean; page?: number; pages?: number; ocrOnly?: boolean } | null;
 }
 
 export interface OcrListResponse {
