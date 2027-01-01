@@ -47,6 +47,7 @@ export interface RequestOptions {
   retryDelayMs?: number;
   signal?: AbortSignal;
   responseType?: ResponseType;
+  redirect?: RequestInit['redirect'];
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -170,6 +171,7 @@ export async function request<T = unknown>(url: string, opts: RequestOptions = {
     retryDelayMs = 500,
     signal,
     responseType = 'json',
+    redirect,
   } = opts;
 
   const finalUrl = buildUrl(url, query);
@@ -193,7 +195,7 @@ export async function request<T = unknown>(url: string, opts: RequestOptions = {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     try {
-      const res = await fetch(finalUrl, { method, headers: finalHeaders, body: payload, signal: combined });
+      const res = await fetch(finalUrl, { method, headers: finalHeaders, body: payload, signal: combined, redirect });
       if (!res.ok) {
         const errBody = await readBody(res);
         const wait = retryAfterMs(res, 3_600_000);

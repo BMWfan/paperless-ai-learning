@@ -591,7 +591,7 @@ describe('RAG without embeddings (keyword only)', () => {
     expect(events[0]).toMatchObject({ type: 'status', message: expect.stringContaining('index is still empty') });
     expect(events.find((e) => e.type === 'sources')).toEqual({ type: 'sources', sources: [] });
     const user = (h.llm.chatRequests().at(-1)!.body as { messages: { content: string }[] }).messages.at(-1)!.content;
-    expect(user).toContain('(No matching documents were found in the archive.)');
+    expect(user).toContain('(No matching document excerpts available in this context.)');
   });
 
   it('indexes without embedding requests and searches by keyword', async () => {

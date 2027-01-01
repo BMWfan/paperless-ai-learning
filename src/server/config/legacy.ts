@@ -179,6 +179,9 @@ export const ENV_MAPPINGS: Mapping[] = [
   { env: 'RAG_ENABLED', path: 'rag.enabled', parse: b },
   { env: 'RAG_EMBEDDING_PROVIDER', path: 'rag.embeddingProvider', parse: (v) => v.trim().toLowerCase() },
   { env: 'RAG_EMBEDDING_MODEL', path: 'rag.embeddingModel', parse: s },
+  { env: 'RAG_EMBEDDING_SEPARATE', path: 'rag.embeddingSeparate', parse: b },
+  { env: 'RAG_EMBEDDING_URL', path: 'rag.embeddingUrl', parse: s },
+  { env: 'RAG_EMBEDDING_API_KEY', path: 'rag.embeddingApiKey', parse: s },
   { env: 'RAG_QUERY_PROMPT', path: 'rag.queryPrompt', parse: (v) => v },
   { env: 'RAG_DOCUMENT_PROMPT', path: 'rag.documentPrompt', parse: (v) => v },
   { env: 'RAG_QUERY_EXPANSION', path: 'rag.queryExpansion', parse: b },
@@ -239,6 +242,15 @@ export function configFromEnv(env: Env): EnvMappingResult {
     if (parsed === undefined) continue;
     set(values, m.path, parsed);
     paths.set(m.path, m.env);
+  }
+  // Unlike ordinary optional settings, a malformed explicit isolation switch must
+  // not silently send document text to the legacy (chat) endpoint.
+  const separate = env.RAG_EMBEDDING_SEPARATE;
+  if (separate?.trim() && parseBool(separate) === undefined) {
+    for (const [path, value] of [['rag.embeddingSeparate', true], ['rag.embeddingUrl', ''], ['rag.embeddingApiKey', '']] as const) {
+      set(values, path, value);
+      paths.set(path, 'RAG_EMBEDDING_SEPARATE');
+    }
   }
   return { values: values as DeepPartial<AppConfig>, paths, empty };
 }

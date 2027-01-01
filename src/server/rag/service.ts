@@ -12,7 +12,7 @@ import { Cron } from 'croner';
 import type { ChatStreamEvent, ChatTurn, RagSource, RagStatus } from '../../shared/api.js';
 import type { AppContext } from '../context.js';
 import type { AppConfig } from '../config/schema.js';
-import { contextBudget, createRemoteEmbeddingClient, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
+import { contextBudget, createRemoteEmbeddingClient, embeddingConnection, embeddingIndexBase, embeddingSpec, legacyEmbeddingPrompts } from '../ai/factory.js';
 import {
   applyDocumentPrompt,
   applyQueryPrompt,
@@ -31,7 +31,7 @@ import { normalizeName } from '../paperless/metadata.js';
 import { chunkText } from './chunker.js';
 import { archiveFacts } from './facts.js';
 import { LocalEmbedder, localEmbeddingsAvailable } from './localEmbedder.js';
-import { metaLine, metadataKey, RagStore, type ChunkWithMeta, type RagDocumentMeta } from './store.js';
+import { metaLine, metadataKey, RagStore, type ChunkWithMeta, type RagDocumentMeta, type StoredChunk } from './store.js';
 import { asksForRecency, buildFtsQuery, makeSnippet, mentionedMonths, mentionedYears, queryTerms, stem } from './text.js';
 import { VectorIndex } from './vectorIndex.js';
 import { localDay } from '../../shared/dates.js';
@@ -174,13 +174,14 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
 
   private onConfigChange(next: AppConfig, prev: AppConfig): void {
     const embeddingChanged = this.embeddingKey(next) !== this.embeddingKey(prev);
-    if (embeddingChanged) {
+    const connectionChanged = JSON.stringify(embeddingConnection(next)) !== JSON.stringify(embeddingConnection(prev));
+    if (embeddingChanged || connectionChanged) {
       this.abort?.abort(new Error('embedding configuration changed'));
       void this.embedder?.client.dispose?.();
       this.embedder = null;
     }
     if (next.rag.enabled !== prev.rag.enabled || next.rag.autoSync !== prev.rag.autoSync) this.schedule();
-    if (next.rag.enabled && (embeddingChanged || !prev.rag.enabled || next.paperless.url !== prev.paperless.url)) {
+    if (next.rag.enabled && (embeddingChanged || connectionChanged || !prev.rag.enabled || next.paperless.url !== prev.paperless.url)) {
       setTimeout(() => this.requestSync(), 1000).unref();
     }
     this.emitStatus();
@@ -203,9 +204,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
   embeddingSetup(cfg: AppConfig = this.cfg): { key: string; prompts: EmbeddingPrompts; upgrade: { prompts: EmbeddingPrompts; key: string } | null } {
     const spec = embeddingSpec(cfg);
     if (spec.provider === 'none') return { key: 'none', prompts: NO_EMBEDDING_PROMPTS, upgrade: null };
-    const host =
-      spec.provider === 'ollama' ? cfg.ai.ollama.url : spec.provider === 'custom' ? cfg.ai.custom.baseUrl : spec.provider === 'azure' ? cfg.ai.azure.endpoint : '';
-    const base = `${spec.provider}:${spec.model}@${host}`;
+    const base = embeddingIndexBase(cfg);
     const auto = autoEmbeddingPrompts(spec.provider, spec.model);
     // Own prompts win; a bare "{query}" / "{text}" means "no prompt".
     const own = (value: string, bare: string[]) => (!value.trim() ? null : bare.includes(value.trim()) ? '' : value);
@@ -520,6 +519,8 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
         log.error(this.lastError);
         return;
       }
+      // A server/model/credential change may have aborted this sync as the response arrived.
+      if (signal.aborted) throw signal.reason;
       const items = pending.map((p, i) => ({ id: p.id, documentId: p.documentId, vector: vectors[i] }));
       // A manual OCR undo may evict passages while embedding is in flight.
       const existing = this.store.chunksWithMeta(items.map((item) => item.id));
@@ -607,15 +608,21 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     let mode: SearchResult['mode'] = 'keyword';
     if (this.vectors.count) {
       try {
+        const { key, prompts } = this.embeddingSetup();
+        const generation = this.vectorGeneration;
         const embedder = await this.getEmbedder();
         if (embedder) {
           const inputs = keywords.length ? [question, keywords.join(', ')] : [question];
-          const { query } = this.embeddingSetup().prompts;
+          const { query } = prompts;
           const [qv, kv] = await embedder.embed(
             inputs.map((q) => applyQueryPrompt(query, q)),
             'query',
             opts.signal,
           );
+          // A delayed response must not be used with a new endpoint/model or rebuilt index.
+          if (this.embeddingKey(this.cfg) !== key || this.ctx.repos.kv.get<string>('rag_embedding_key') !== key || this.vectorGeneration !== generation) {
+            throw new Error('Embedding index changed during search');
+          }
           const hits = this.vectors.search(qv, CANDIDATES, allowDocs);
           for (const h of hits) chunkDoc.set(h.id, h.documentId);
           lists.push({ weight: 1, ids: hits.map((h) => h.id) });
@@ -667,7 +674,7 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
       const hitDocs = new Set(chunkDoc.values());
       for (const doc of specific) {
         if (hitDocs.has(doc) || (allowDocs && !allowDocs.has(doc))) continue;
-        const first = this.store.documentChunks(doc)[0];
+        const first = this.store.firstDocumentChunk(doc);
         if (!first) continue;
         chunkDoc.set(first.id, doc);
         scores.set(first.id, membership.get(doc) ?? 0);
@@ -728,26 +735,71 @@ export class RagService extends EventEmitter<{ status: [RagStatus] }> {
     });
   }
 
-  /** Build the numbered context block within a token budget. Short documents are included completely. */
-  private buildContext(result: SearchResult, budget: number): { text: string; used: number[] } {
-    const blocks: string[] = [];
-    const used: number[] = [];
-    let remaining = budget;
-    result.documents.forEach((d, i) => {
-      if (remaining < 150) return;
-      const first = d.chunks[0];
-      let chunks = d.chunks;
-      if (first.chunkCount <= 3) chunks = this.store.documentChunks(d.documentId).map((c) => ({ ...first, ...c }));
-      const body = [...chunks].sort((a, b) => a.idx - b.idx).map((c) => c.text).join('\n…\n');
-      const header = `[${i + 1}] ${metaLine(first)}`;
-      const allowance = Math.min(remaining, Math.max(400, Math.floor(budget / Math.min(result.documents.length, 4))));
-      const { text } = truncateToTokens(body, allowance - estimateTokens(header) - 10);
-      const block = `${header}\n"""\n${text}\n"""`;
-      remaining -= estimateTokens(block);
-      blocks.push(block);
-      used.push(i + 1);
+  /** Rank evidence before truncating, backfill bounded neighbors, and keep the total estimate within budget. */
+  private buildContext(result: SearchResult, budget: number): { text: string; used: Map<number, { n: number; body: string }> } {
+    type Block = { n: number; sourceN: number; meta: string; ranked: StoredChunk[]; fullShort: StoredChunk[] | null; body: string; text: string; cost: number };
+    const blocks: Block[] = [];
+    let remaining = Math.max(0, Math.floor(budget));
+    const build = (plan: Pick<Block, 'n' | 'sourceN' | 'meta' | 'ranked' | 'fullShort'>, allowance: number): Block | null => {
+      if (allowance < 32) return null;
+      const title = truncateToTokens(plan.meta, Math.min(96, Math.floor(allowance / 3))).text;
+      const header = `[${plan.n}] ${title}`;
+      const render = (body: string) => `${header}\n"""\n${body}\n"""`;
+      const cost = (body: string) => estimateTokens(render(body) + '\n\n');
+      const join = (chunks: StoredChunk[]) => [...chunks].sort((a, b) => a.idx - b.idx).map((c) => c.text).join('\n…\n');
+      let body = '';
+      if (plan.fullShort) {
+        const all = join(plan.fullShort);
+        if (all.trim() && cost(all) <= allowance) body = all;
+      }
+      if (!body) {
+        const selected: StoredChunk[] = [];
+        for (const chunk of plan.ranked) {
+          if (!chunk.text.trim()) continue;
+          const proposed = join([...selected, chunk]);
+          if (cost(proposed) <= allowance) selected.push(chunk);
+          else if (!selected.length) {
+            // The strongest hit gets the first available budget, even if it is late in the document.
+            const available = Math.max(0, allowance - cost('') - 2);
+            const excerpt = truncateToTokens(chunk.text, available).text;
+            if (excerpt.trim() && cost(excerpt) <= allowance) selected.push({ ...chunk, text: excerpt });
+          }
+        }
+        body = join(selected);
+      }
+      return body.trim() && cost(body) <= allowance ? { ...plan, body, text: render(body), cost: cost(body) } : null;
+    };
+    result.documents.forEach((doc, i) => {
+      if (remaining < 32 || !doc.chunks.length) return;
+      // Search can complete before exact facts or another sync. Never combine stale hits with
+      // a replacement document (including reused SQLite rowids) or newly fetched neighbors.
+      const fresh = this.store.chunksWithMeta(doc.chunks.map((chunk) => chunk.id));
+      if (doc.chunks.some((chunk) => {
+        const current = fresh.get(chunk.id);
+        return !current || current.documentId !== chunk.documentId || current.idx !== chunk.idx || current.text !== chunk.text || current.chunkCount !== chunk.chunkCount || metadataKey(current) !== metadataKey(chunk);
+      })) return;
+      const first = doc.chunks[0];
+      const fullShort = first.chunkCount <= 3 ? this.store.documentChunks(doc.documentId) : null;
+      const neighbors = fullShort ?? doc.chunks.flatMap((chunk) => this.store.chunksNear(doc.documentId, chunk.idx));
+      const ranked = [...new Map([...doc.chunks, ...neighbors].map((c) => [c.id, c])).values()];
+      const allowance = Math.min(remaining, Math.max(128, Math.floor(remaining / Math.min(result.documents.length - i, 4))));
+      const block = build({ n: blocks.length + 1, sourceN: i + 1, meta: metaLine(first), ranked, fullShort }, allowance);
+      if (block) {
+        blocks.push(block);
+        remaining -= block.cost;
+      }
     });
-    return { text: blocks.join('\n\n'), used };
+    // Short documents often leave unused budget. Spend it on bounded additional evidence from the
+    // best-ranked included documents instead of wasting context or fetching whole long documents.
+    for (let i = 0; i < blocks.length && remaining >= 32; i++) {
+      const current = blocks[i];
+      const expanded = build(current, current.cost + remaining);
+      if (expanded && expanded.cost > current.cost && expanded.body.length > current.body.length) {
+        blocks[i] = expanded;
+        remaining -= expanded.cost - current.cost;
+      }
+    }
+    return { text: blocks.map((block) => block.text).join('\n\n'), used: new Map(blocks.map((block) => [block.sourceN, { n: block.n, body: block.body }])) };
   }
 
   // ------------------------------------------------------------------ chat
@@ -775,16 +827,21 @@ Rules:
     try {
       const llm = this.ctx.llm();
       const titles = this.store.sampleTitles(12);
+      const limit = contextBudget(this.cfg.ai) - 250 - 128;
       const convo = history
         .slice(-6)
         .map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${truncateToTokens(stripCitations(t.content), 250).text}`)
         .join('\n');
       const system = `You prepare searches in a personal document archive (scanned letters, invoices, contracts …).
-Example document titles from the archive: ${titles.join(' | ') || '(none yet)'}
+Example document titles from the archive: ${truncateToTokens(titles.join(' | '), 200).text || '(none yet)'}
 Return JSON {"query": string, "keywords": string[]}:
 - "query": the question as a standalone question${history.length ? ' (resolve references to the conversation: names, dates, topics)' : ''}, in the language of the question.
 - "keywords": 3–8 short search terms that are likely to appear in matching documents: important nouns, names, synonyms and – if the archive language differs from the question – translations into the archive language. No dates in natural language, no filler words.`;
-      const user = history.length ? `Conversation:\n${convo}\n\nQuestion: ${question}` : `Question: ${question}`;
+      const questionText = `Question: ${question}`;
+      if (estimateTokens(system) + estimateTokens(questionText) > limit) return fallback;
+      const historyRoom = Math.max(0, limit - estimateTokens(system) - estimateTokens(questionText) - 12);
+      const historyText = truncateToTokens(convo, historyRoom).text;
+      const user = historyText ? `Conversation:\n${historyText}\n\n${questionText}` : questionText;
       const res = await llm.complete(
         [
           { role: 'system', content: system },
@@ -813,6 +870,24 @@ Return JSON {"query": string, "keywords": string[]}:
   async *chat(question: string, history: ChatTurn[], opts: { filters?: SearchFilters; signal?: AbortSignal } = {}): AsyncGenerator<ChatStreamEvent> {
     if (!this.enabled) throw new Error('The document chat (RAG) is disabled in the settings');
     const llm = this.ctx.llm();
+    const cfg = this.cfg;
+    const archive = this.ctx.paperless();
+    const verifyConnection = () => {
+      if (!this.ctx.paperlessConfigured() || this.ctx.paperless() !== archive || JSON.stringify(this.cfg.ai) !== JSON.stringify(cfg.ai)) {
+        throw new Error('Paperless or AI connection changed during chat; retry the question');
+      }
+    };
+    const contextWindow = contextBudget(cfg.ai);
+    const maxAnswer = Math.max(1, Math.min(Math.max(cfg.ai.responseTokens, 2000), Math.floor(contextWindow / 4)));
+    // Leave room for chat templates and model-specific tokenisation variance; estimates are not exact.
+    const inputBudget = contextWindow - maxAnswer - Math.min(256, Math.max(64, Math.floor(contextWindow * 0.05)));
+    const system = this.systemPrompt();
+    const questionText = `Question: ${question}`;
+    const emptyText = '\n\n(No matching document excerpts available in this context.)';
+    const excerptLabel = '\n\nDocument excerpts:\n';
+    const labelCost = Math.max(estimateTokens(emptyText), estimateTokens(excerptLabel));
+    const baseCost = estimateTokens(system) + estimateTokens(questionText) + labelCost;
+    if (baseCost > inputBudget) throw new Error('Question is too long for the configured chat context limit; shorten the question');
     const signal = opts.signal;
     const cleanHistory = history.filter((t) => t.content?.trim()).slice(-10);
 
@@ -824,6 +899,7 @@ Return JSON {"query": string, "keywords": string[]}:
     let keywords: string[] = [];
     if (cleanHistory.length || this.cfg.rag.queryExpansion) {
       yield { type: 'status', message: 'Understanding the question…' };
+      verifyConnection();
       const analysis = await this.analyzeQuery(question, cleanHistory, signal);
       // Follow-up questions need the rewritten (standalone) query; for first questions the user's
       // own wording stays authoritative and the AI keywords only complement it.
@@ -831,42 +907,45 @@ Return JSON {"query": string, "keywords": string[]}:
       keywords = analysis.keywords;
     }
     yield { type: 'status', message: 'Searching documents…' };
-    const [result, facts] = await Promise.all([this.search(query, { filters: opts.filters, keywords, signal }), archiveFacts(this.ctx, query)]);
-    const sources = this.toSources(result);
-    yield { type: 'sources', sources };
-
-    const cfg = this.cfg;
-    const contextWindow = contextBudget(cfg.ai);
-    const maxAnswer = Math.min(Math.max(cfg.ai.responseTokens, 2000), Math.floor(contextWindow / 4));
-    const system = this.systemPrompt();
-    let historyBudget = Math.min(3000, Math.floor(contextWindow * 0.15));
+    verifyConnection();
+    const hasFilters = Object.values(opts.filters ?? {}).some(Boolean);
+    // Exact archive counts currently describe the unfiltered query. Do not mix them with filtered excerpts.
+    const [result, facts] = await Promise.all([this.search(query, { filters: opts.filters, keywords, signal }), hasFilters ? Promise.resolve(null) : archiveFacts(this.ctx, query)]);
+    verifyConnection();
+    let remaining = inputBudget - baseCost;
+    const fullFacts = facts ? `\n\nArchive facts (exact numbers from Paperless):\n${facts}` : '';
+    // Never truncate an exact count or amount: either include the whole fact block or omit it.
+    const factsText = estimateTokens(fullFacts) <= remaining ? fullFacts : '';
+    remaining -= estimateTokens(factsText);
+    let historyBudget = Math.min(3000, Math.floor(contextWindow * 0.15), Math.floor(remaining / 4));
     const historyMsgs: ChatMessage[] = [];
     for (const turn of [...cleanHistory].reverse()) {
       const content = stripCitations(turn.content);
-      const t = estimateTokens(content);
+      const t = estimateTokens(content) + 4;
       if (t > historyBudget) break;
       historyBudget -= t;
+      remaining -= t;
       historyMsgs.unshift({ role: turn.role, content });
     }
-    const passageBudget = Math.max(
-      500,
-      Math.min(
-        cfg.rag.contextTokens,
-        contextWindow - maxAnswer - estimateTokens(system) - historyMsgs.reduce((s, m) => s + estimateTokens(m.content), 0) - estimateTokens(question) - 300,
-      ),
-    );
-    const context = this.buildContext(result, Math.max(300, passageBudget - (facts ? estimateTokens(facts) : 0)));
-    const factsText = facts ? `\n\nArchive facts (exact numbers from Paperless):\n${facts}` : '';
-    const user = context.text
-      ? `Question: ${question}${factsText}\n\nDocument excerpts:\n${context.text}`
-      : `Question: ${question}${factsText}\n\n(No matching documents were found in the archive.)`;
-
+    const context = this.buildContext(result, Math.max(0, Math.min(cfg.rag.contextTokens, remaining)));
+    const revision = this.store.revision;
+    const sources = this.toSources(result).flatMap((source) => {
+      const selected = context.used.get(source.n);
+      return selected ? [{ ...source, n: selected.n, snippet: makeSnippet(selected.body, result.terms) }] : [];
+    });
+    yield { type: 'sources', sources };
+    const user = `${questionText}${factsText}${context.text ? excerptLabel + context.text : emptyText}`;
+    const messages: ChatMessage[] = [{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: user }];
+    const estimatedPrompt = messages.reduce((sum, message) => sum + estimateTokens(message.content), 0);
+    if (estimatedPrompt > inputBudget) throw new Error('Configured chat context budget exceeded');
     yield { type: 'status', message: 'Writing answer…' };
+    verifyConnection();
+    if (this.store.revision !== revision) throw new Error('Document index changed during chat; retry the question');
     let usage: Usage | undefined;
     let truncated = false;
     let text = '';
     const started = Date.now();
-    for await (const chunk of llm.stream([{ role: 'system', content: system }, ...historyMsgs, { role: 'user', content: user }], {
+    for await (const chunk of llm.stream(messages, {
       temperature: Math.min(cfg.ai.temperature, 0.4),
       maxTokens: maxAnswer,
       signal,
@@ -878,9 +957,9 @@ Return JSON {"query": string, "keywords": string[]}:
       else truncated = true;
     }
     const finalUsage = usage ?? {
-      promptTokens: estimateTokens(system + user),
+      promptTokens: estimatedPrompt,
       completionTokens: estimateTokens(text),
-      totalTokens: estimateTokens(system + user) + estimateTokens(text),
+      totalTokens: estimatedPrompt + estimateTokens(text),
     };
     this.ctx.recordUsage('rag', { usage: finalUsage, model: llm.model, durationMs: Date.now() - started });
     yield { type: 'done', usage: finalUsage, model: llm.model, ...(truncated ? { truncated } : {}) };

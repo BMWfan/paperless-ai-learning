@@ -161,6 +161,7 @@ Environment variables **override** stored settings (the UI shows them as locked)
 | `PROMPT_RULES` | [prompt rules](#prompt-rules) as JSON (locks them in the web interface) |
 | `EXTERNAL_API_ENABLED`, `EXTERNAL_API_URL`, `EXTERNAL_API_METHOD`, `EXTERNAL_API_HEADERS`, `EXTERNAL_API_BODY`, `EXTERNAL_API_TIMEOUT`, `EXTERNAL_API_TRANSFORM` | external data |
 | `RAG_ENABLED` (or `RAG_SERVICE_ENABLED`), `RAG_EMBEDDING_PROVIDER`, `RAG_EMBEDDING_MODEL`, `RAG_QUERY_EXPANSION` | ask your archive |
+| `RAG_EMBEDDING_SEPARATE`, `RAG_EMBEDDING_URL`, `RAG_EMBEDDING_API_KEY` | optional separate embedding server; enable explicitly, dedicated credentials only |
 | `RAG_QUERY_PROMPT`, `RAG_DOCUMENT_PROMPT` | [embedding prompts](#embedding-prompts) for questions (`{query}`) and passages (`{text}`, `{title}`); empty = automatic |
 | `ACTIVATE_CALENDAR` | find appointments, due dates and deadlines for the calendar (default off) |
 | `OCR_ENABLED`, `OCR_MODE` (`manual`, `missing`, `poor`, `always`), `OCR_WRITE_BACK` | OCR on/off, when it runs automatically, replace the text in Paperless (default on) |
@@ -279,6 +280,10 @@ Open **Metadata sync and private review** to preview or save a local snapshot, f
 | None | keyword search only (BM25) – smallest footprint |
 
 Changing the embedding model re-embeds the passages automatically; the keyword search keeps working meanwhile.
+
+Archive chat budgets the complete estimated prompt (question, history, exact facts and excerpts) plus answer space. The strongest retrieved passages are selected before truncation, nearby passages are bounded, and citations refer only to excerpts actually sent to the model. A question that cannot fit the configured context is rejected before inference. Token counts are estimates, not model-specific exact tokenization. Exact unfiltered archive counts are not used in filtered chat. Connection changes and index replacements during a request invalidate stale context before inference. This is an in-flight guard, not a migration of previously stored index ownership: after changing the Paperless URL or account/token, rebuild the index with the new permissions before using archive chat (existing historical index behavior is unchanged).
+
+In *Settings → Ask your archive*, remote embedding providers can opt into a **separate embedding server** (off by default). Enter the base URL and a dedicated API key where required. For OpenAI-compatible servers include the API prefix (e.g. `/v1`); for Azure enter the resource endpoint and embedding deployment name, not a deployment URL. The separate server never inherits the chat API key or follows redirects; an absent URL or a malformed nonblank environment activation switch fails closed rather than falling back to the chat server. Provider error details are suppressed to prevent disclosure of credentials or submitted text. HTTP is available for trusted local services; use HTTPS for remote services. Only embeddings use this server; classification and chat retain the original AI settings. The selected endpoint and model identify the vector space, so switching them can rebuild embeddings; rotating the dedicated key refreshes the client without invalidating the index. To revert, disable the separate server; the existing keyword search remains available.
 
 #### Embedding prompts
 
