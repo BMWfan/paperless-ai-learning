@@ -27,8 +27,9 @@ PaddleOCR test remains optional and requires its separate model files.
 ## Disposable native counterpart
 
 `docker-compose.test.yml` uses its own project **paperless-ai-v4-e2e**,
-PostgreSQL 16.6, Redis 8.12.2, the unchanged official Paperless-ngx **3.5.1** image,
-and the fork's current Dockerfile. The network is internal; no external LLM is
+PostgreSQL 16, Redis 8, the unchanged official Paperless-ngx **3.5.1** image,
+and the fork's current Dockerfile. The Compose file is the only place that sets
+the exact PostgreSQL and Redis versions. The network is internal; no external LLM is
 configured. Runtime limits keep the services within a compact 8-GB memory
 budget; this does not establish an 8-GB disk requirement. Docker must have space
 for image layers and builds. The managed cloud executor had only 715 MB free,
